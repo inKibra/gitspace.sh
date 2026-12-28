@@ -249,6 +249,21 @@ it.each([['member', false], ['owner', true]] as const)('offers New project to a 
   else expect(offers()).toBe(false);
 });
 
+it.each([
+  ['the Board', true, true, '/board'],
+  ['the projects for somebody who has none', true, false, '/projects'],
+  ['first-time setup while that isn’t done', false, true, '/'],
+])('opens on %s', async (_page, onboardingComplete, hasProject, pathname) => {
+  const user = { version: 1, revision: 2, onboardingComplete, profile: { displayName: 'Maya', handle: 'maya' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'browser' };
+  rpc.answers.set('settings.state', () => ({ user, runtime: { generation: 1, content: '', checksum: '', updatedAt: stamp, updatedBy: 'browser' }, git: null, accountId: 'maya', principalId: 'maya', accountRole: 'owner' }));
+  if (!hasProject) directory.current = { ...listing([]), projects: [], projectRevisions: {} };
+  await reopen('/');
+  if (pathname === '/projects') await vi.waitFor(() => expect(container.querySelector('h1')?.textContent).toContain('Projects'));
+  else if (pathname === '/board') await vi.waitFor(() => expect(container.querySelector('[data-board]')).not.toBeNull());
+  else await vi.waitFor(() => expect(container.textContent).not.toContain('Opening your GitSpace account…'));
+  expect(window.location.pathname).toBe(pathname);
+});
+
 it('keeps Starred and Recent over the list while it scrolls, at their own height, each row with the menu every row has', async () => {
   rpc.answers.set('people.stars', () => ({ workspaceIds: ['oven', 'till'] }));
   await reopen(`/?project=${project.id}&workspace=oven`);

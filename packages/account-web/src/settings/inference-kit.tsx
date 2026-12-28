@@ -1,12 +1,11 @@
-// What the inference pages and their dialogs draw with: choosing a model with its provider, the list of allowed models,
-// and what a change stops.
-import { Button, Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
-import { useState, type ReactNode } from 'react';
+// What the inference pages and their dialogs draw with: choosing a model with its provider, and what a change stops.
+import { Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
+import type { ReactNode } from 'react';
 import { StatusDot } from '../GitSpaceShell.js';
 import { ModelCombobox } from '../ModelCombobox.js';
 import type { AutomationsRead } from './inference-accounts.js';
-import { places, ticked, tokensText, type Catalog, type ListedProvider, type Lost, type NamedModel } from '@gitspace/protocol/inference-model';
-import { Callout, FlowError, Hint, Note, RowField } from './team-kit.js';
+import { places, type Catalog, type Lost, type NamedModel } from '@gitspace/protocol/inference-model';
+import { Callout, FlowError, Hint, Note } from './team-kit.js';
 
 /** A line of text that something is wrong, its dot beside the first line. */
 export function Warned({ children }: { children: ReactNode }) {
@@ -47,49 +46,6 @@ export function ModelSelect({ label, value, models, catalog, none, first = [], s
 export function ModelText({ catalog, model }: { catalog: Catalog; model: string }) {
   const named = catalog.model(model);
   return <span className="flex min-w-0 flex-col"><span className="truncate text-foreground">{named.name}</span><span className="truncate text-caption text-muted-foreground">{catalog.provider(named.provider).name}</span></span>;
-}
-
-/** A provider with more models than this folds those not ticked, once there are more than `SPARE` of them. */
-const LONG_LIST = 6;
-const SPARE = 3;
-/** The models of `groups` with a tick for each and one for all of a provider. `tidy`: a provider with nothing ticked
- * folds too. `onTick` is told what is ticked of a provider then. */
-export function AllowList({ groups, find, tidy = false, onTick }: { groups: readonly ListedProvider[]; find: string; tidy?: boolean; onTick(provider: string, model: string | null, on: readonly string[] | 'all'): void }) {
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  const seek = find.trim().toLowerCase();
-  const shown = groups.flatMap((group) => {
-    const { provider, on } = group, fits = provider.models.filter((model) => `${model.name} ${model.id} ${provider.name}`.toLowerCase().includes(seek));
-    if (seek && !fits.length) return [];
-    const rest = fits.filter((model) => !on.includes(model.id)), folds = !seek && ((tidy && !on.length && fits.length > 0) || (provider.models.length > LONG_LIST && rest.length > SPARE)), unfolded = open.has(provider.id);
-    return [{ group, rest: rest.length, folds, unfolded, models: folds && !unfolded ? fits.filter((model) => on.includes(model.id)) : fits }];
-  });
-  const box = 'size-[15px] shrink-0 accent-[#6B97FF]';
-  return <div role="group" aria-label="Allowed models" className="flex max-w-2xl flex-col">
-    {shown.length ? null : <Note>No model matches.</Note>}
-    {shown.map(({ group, rest, folds, unfolded, models }) => {
-      const { provider, on, whole } = group;
-      return <div key={provider.id} data-allow={provider.id} className="border-t border-border py-2 first:border-t-0 first:pt-0">
-        <div className="flex min-h-8 items-center gap-2.5">
-          <label className="flex min-w-0 cursor-pointer items-center gap-2.5 text-body font-semibold text-foreground">
-            <input type="checkbox" className={box} aria-label={`All of ${provider.name}${whole ? '' : `, ${on.length} of ${provider.models.length} now`}`} checked={whole} ref={(input) => { if (input) input.indeterminate = !whole && on.length > 0; }}
-              onChange={() => onTick(provider.id, null, ticked(group, null))} />
-            <span className="truncate">{provider.name}</span>
-          </label>
-          <span className="flex-1 text-caption text-muted-foreground">{whole ? 'All, and new ones' : on.length ? `${on.length} of ${provider.models.length}` : ''}</span>
-          {folds ? <Button variant="ghost" size="compact" aria-expanded={unfolded} aria-label={`${unfolded ? 'Hide' : 'Show'} the ${provider.name} models not ticked`} onClick={() => setOpen((now) => { const next = new Set(now); if (!next.delete(provider.id)) next.add(provider.id); return next; })}>{unfolded ? 'Show fewer' : `Show ${rest}${on.length ? ' more' : ''}`}</Button> : null}
-        </div>
-        {models.map((model) => <label key={model.id} className="ml-[25px] flex cursor-pointer items-baseline gap-2.5 py-1 text-body text-foreground max-md:py-1.5">
-          <input type="checkbox" className={`${box} self-center`} aria-label={`${model.name} · ${provider.name}`} checked={on.includes(model.id)} onChange={() => onTick(provider.id, model.id, ticked(group, model.id))} />
-          <span className="min-w-0 [overflow-wrap:anywhere]">{model.name}</span>
-          <span className="text-caption text-muted-foreground">{[model.contextWindow === null ? null : `${tokensText(model.contextWindow)} tokens`, model.images ? null : 'can’t see images'].filter((part) => part !== null).join(', ')}</span>
-        </label>)}
-      </div>;
-    })}
-  </div>;
-}
-/** The search over a list of models, once it is long enough to need one. */
-export function FindModel({ models, value, onChange }: { models: number; value: string; onChange(value: string): void }) {
-  return models > 8 || value ? <RowField className="w-80 max-md:w-full" label="Find a model or provider" placeholder="Find a model or provider" value={value} onChange={onChange} /> : null;
 }
 
 /** What a change stops or changes, a line each: who, and what then. */

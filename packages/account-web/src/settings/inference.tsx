@@ -17,7 +17,7 @@ import { Choose, ModelSelect, ModelText, Warned } from './inference-kit.js';
 import { allowedModels, allows, connectionFault, defaultProfile, listedProviders, mainModel, places, plural, profileFault, profileOfProject, providerOf, roleIds, runsOn } from '@gitspace/protocol/inference-model';
 import type { TeamProfile } from '@gitspace/protocol/inference-profiles';
 import { RolesTable, ownServer, roleAnchor, useTeamConnections, type InferenceFlow } from './inference-parts.js';
-import { Providers } from './inference-providers.js';
+import { Providers, showAddProvider } from './inference-providers.js';
 import { useNeedAction } from './needs.js';
 import { OtherModels, useServiceSpending } from './inference-services.js';
 import { ItemList, useOpenItem, type ListColumn, type ListItem } from './list.js';
@@ -160,7 +160,7 @@ function ProfilePage({ desk, open, projects, path, line, onFlow }: { desk: Desk;
       <Button variant="tertiary" onClick={() => onFlow({ kind: 'rename', profileId })}>Rename…</Button>
       {main ? null : <Button variant="ghost" className="text-destructive" onClick={() => onFlow({ kind: 'delete', profileId })}>Delete…</Button>}
     </div>}>
-    {fault ? <div className="mb-4"><Callout warn={used.length > 0} title={fault.title} actions={fault.part === 'models' ? <Button variant="primary" size="compact" onClick={() => onFlow({ kind: 'allow', profileId })}>Add a provider…</Button> : <Button variant="primary" size="compact" onClick={() => jump(roleAnchor('default'))}>Choose one</Button>}><span>{fault.stuck}</span></Callout></div> : null}
+    {fault ? <div className="mb-4"><Callout warn={used.length > 0} title={fault.title} actions={fault.part === 'models' ? <Button variant="primary" size="compact" onClick={showAddProvider}>Add a provider</Button> : <Button variant="primary" size="compact" onClick={() => jump(roleAnchor('default'))}>Choose one</Button>}><span>{fault.stuck}</span></Callout></div> : null}
     <PartIndex parts={parts} />
     <div className="flex flex-col gap-11">
       <Section part="models" title="Providers and models" description="What agents in this profile may use."><Providers desk={desk} open={open} connections={connections} automations={known} ready={automations.ready} onFlow={onFlow} /></Section>
@@ -185,6 +185,13 @@ export function InferencePage({ heading, projects }: Pick<SettingsPageProps, 'pr
   const desk = useDesk({ projects, said, failed });
   const inference = useInference();
   const [flow, setFlow] = useState<InferenceFlow | null>(null);
+  // Setting up the default profile begins with its first provider, once its page stands.
+  const [adding, setAdding] = useState(false);
+  useEffect(() => {
+    if (!adding || item === null) return;
+    setAdding(false);
+    showAddProvider();
+  }, [adding, item]);
   const part = useAddressParam(SETTINGS_PART_PARAM), shown = useRef(false), listed = desk !== null && item === null, defaultId = desk?.team.defaultProfileId ?? null;
   // A row of Needs you names the part of the profile that fixes it.
   useNeedAction((does) => {
@@ -253,7 +260,7 @@ export function InferencePage({ heading, projects }: Pick<SettingsPageProps, 'pr
       : <SettingsCanvas {...path(profile)} title={profile.name} line={line}>{reading ?? <EmptyState title="Loading its models and connections…" />}</SettingsCanvas>}
     {dialogs}
   </>;
-  return <SettingsCanvas {...heading} picker={picker} line={line} actions={unset && team ? <Button variant="primary" onClick={() => { show(team.id); setFlow({ kind: 'allow', profileId: team.id }); }}>Set up the default profile…</Button> : <div className="flex max-w-[calc(100vw-2rem)] flex-wrap gap-2">
+  return <SettingsCanvas {...heading} picker={picker} line={line} actions={unset && team ? <Button variant="primary" onClick={() => { show(team.id); setAdding(true); }}>Set up the default profile…</Button> : <div className="flex max-w-[calc(100vw-2rem)] flex-wrap gap-2">
     {desk.team.profiles.length > 1 && desk.projectIds.length > 1 ? <Button variant="tertiary" onClick={() => setFlow({ kind: 'projects' })}>Choose projects…</Button> : null}
     <Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => setFlow({ kind: 'new', from: null, copy: false, name: '', projectIds: project === null ? [] : [project], change: null })}>New profile…</Button>
   </div>}>

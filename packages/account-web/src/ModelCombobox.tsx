@@ -6,6 +6,8 @@ export interface ModelOption {
   label: string;
   /** Provider shown beside the name; also matched by search. */
   provider?: string;
+  /** Matched by search, and not shown. */
+  words?: string;
   /** Why no account can use the model now, and when one can again; shown greyed beside it. */
   unavailable?: string;
   /** Not choosable. */
@@ -14,7 +16,7 @@ export interface ModelOption {
 
 /** Every query word must match the model name, its id, or its provider, so "bedrock sonnet" narrows across both. */
 export function matchesModelQuery(option: ModelOption, query: string): boolean {
-  const haystack = `${option.label} ${option.value} ${option.provider ?? ''}`.toLowerCase();
+  const haystack = `${option.label} ${option.value} ${option.provider ?? ''} ${option.words ?? ''}`.toLowerCase();
   return query.toLowerCase().split(/\s+/u).every((word) => haystack.includes(word));
 }
 
@@ -28,7 +30,7 @@ export function modelOptions(models: readonly { provider: string; id: string; na
   }));
 }
 
-export function ModelCombobox({ options, value, onValueChange, ariaLabel, placeholder = 'Search models…', disabled, clearable, size, variant, icon, side }: {
+export function ModelCombobox({ options, value, onValueChange, ariaLabel, placeholder = 'Search models…', disabled, clearable, size, variant, icon, side, nothing = 'No matching models' }: {
   options: readonly ModelOption[];
   value: string;
   onValueChange(value: string): void;
@@ -42,6 +44,8 @@ export function ModelCombobox({ options, value, onValueChange, ariaLabel, placeh
   variant?: 'bordered' | 'borderless';
   icon?: IconComponent;
   side?: 'top' | 'bottom';
+  /** Said when nothing matches. */
+  nothing?: string;
 }) {
   // The list hands rows back as the kit's base item type; the provider and availability live on our option.
   const byValue = new Map(options.map((option) => [option.value, option]));
@@ -50,7 +54,7 @@ export function ModelCombobox({ options, value, onValueChange, ariaLabel, placeh
     <ComboboxInput className="[&_input]:text-ellipsis" aria-label={ariaLabel} placeholder={placeholder} variant={variant} icon={icon} clearable={clearable}
       onFocus={(event) => event.currentTarget.select()} onClick={(event) => event.currentTarget.select()} />
     <ComboboxContent side={side}>
-      <ComboboxEmpty>No matching models</ComboboxEmpty>
+      <ComboboxEmpty>{nothing}</ComboboxEmpty>
       <ComboboxList>{(item) => {
         const option = byValue.get(typeof item === 'string' ? item : item.value) ?? { value: typeof item === 'string' ? item : item.value, label: typeof item === 'string' ? item : item.label };
         return <ComboboxItem value={option.value} key={option.value} disabled={option.disabled}>

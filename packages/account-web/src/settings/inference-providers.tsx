@@ -3,12 +3,12 @@
 // profile that is there (`Providers`), a new profile's steps one that isn't made yet (`DraftProviders`).
 import {
   allowing, connectionFault, held, listedProvider, listedProviders, ownPays, paysText, plural, providerState, rolesAt, someModels, tokensText, withOwnFirst,
-  type Account, type Held, type ListedProvider, type ProfileChange, type ProviderState, type RoleAutomation,
+  type Account, type Catalog, type Held, type ListedProvider, type ProfileChange, type ProviderState, type RoleAutomation,
 } from '@gitspace/protocol/inference-model';
 import { roleLabel } from '@gitspace/protocol/inference-profiles';
 import { Button } from '@gitspace/ui';
 import { DotsHorizontal, Plus, XClose } from '@untitledui/icons';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { StatusDot } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { ModelCombobox } from '../ModelCombobox.js';
@@ -92,7 +92,6 @@ const usedBy = (profile: Held, id: string): string => {
   const roles = rolesAt(profile, id).map(roleLabel);
   return roles.length ? `used by ${roles.join(', ')}` : 'no role uses it';
 };
-const DASHED = 'w-full rounded-xl border border-dashed border-border text-muted-foreground hover:text-foreground';
 
 /** Whose connections pay in a profile, and the choice between people's own first and the team's only. A profile from
  * before there was one may let only some kinds of people's own pay; it keeps them until somebody chooses. */
@@ -127,6 +126,25 @@ function Inside({ desk, open, connections, accounts, group: { provider }, onFlow
   </>;
 }
 
+const ADD_PROVIDER = 'add-provider';
+/** Finds a provider by its name or a model's and adds it, with all its models: its card then says what of it agents may
+ * use. `has`: those that have a card; `onServer`: adds a model server of the team's own. */
+function AddProvider({ catalog, has, onAdd, onServer }: { catalog: Catalog; has: ReadonlySet<string>; onAdd(id: string): void; onServer?(): void }) {
+  return <div id={ADD_PROVIDER} className="flex flex-wrap items-center gap-2">
+    <span className="min-w-0 flex-[1_1_16rem]"><ModelCombobox ariaLabel="Add a provider" placeholder="Add a provider…" nothing="No provider has that" icon={glyph(Plus)} value=""
+      options={catalog.providers.filter(({ id }) => !has.has(id)).map(({ id, name, models }) => ({ value: id, label: name, provider: plural(models.length, 'model'), words: models.map((model) => model.name).join(' ') }))}
+      onValueChange={(id) => { if (id) onAdd(id); }} /></span>
+    {onServer ? <Button variant="ghost" onClick={onServer}>A model server of your own…</Button> : null}
+  </div>;
+}
+/** Goes to the field that adds a provider and opens its list, as the arrow key does. */
+export function showAddProvider(): void {
+  const field = document.getElementById(ADD_PROVIDER)?.querySelector('input');
+  field?.scrollIntoView({ block: 'center' });
+  field?.focus({ preventScroll: true });
+  field?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+}
+
 /** The providers a profile allows something of, or has a connection to. `children`: what stands before adding one. */
 export function Providers({ desk, open, connections, automations, ready, onFlow, children }: {
   desk: Desk; open: OpenProfile; connections: Connections; automations: readonly RoleAutomation[]; ready(): Promise<{ automations: readonly RoleAutomation[] }>; onFlow(flow: InferenceFlow): void; children?: ReactNode;
@@ -135,6 +153,7 @@ export function Providers({ desk, open, connections, automations, ready, onFlow,
   // A provider whose last model was just taken out stays in sight, to be given another.
   const [kept, setKept] = useState<readonly string[]>([]);
   const [opened, setOpened] = useState<string | null>(null);
+  const [added, setAdded] = useState<string | null>(null);
   const on = listedProviders(profile), listed = new Set(on.map(({ provider }) => provider.id));
   const others = [...new Set([...read.accounts.map(({ provider }) => provider), ...kept])].filter((id) => !listed.has(id)).map((id) => listedProvider(profile, id));
   const place = (id: string) => { const at = catalog.providers.findIndex((provider) => provider.id === id); return at < 0 ? catalog.providers.length : at; };
@@ -153,6 +172,11 @@ export function Providers({ desk, open, connections, automations, ready, onFlow,
     }
     void desk.save(stored.id, text, change);
   };
+  // Its card may stand further up, and connecting it is next.
+  const stands = added !== null && listed.has(added);
+  useEffect(() => {
+    if (stands) document.querySelector(`[data-provider="${CSS.escape(added)}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [stands, added]);
   return <div className="flex flex-col gap-2.5">
     {groups.length ? null : <Note>None yet, so agents can’t run.</Note>}
     {groups.map((group) => {
@@ -168,7 +192,8 @@ export function Providers({ desk, open, connections, automations, ready, onFlow,
         inside={<Inside desk={desk} open={open} connections={connections} accounts={accounts} group={group} onFlow={onFlow} />} />;
     })}
     {children}
-    <Button variant="ghost" className={DASHED} leadingIcon={glyph(Plus)} onClick={() => onFlow({ kind: 'allow', profileId: stored.id })}>Add a provider…</Button>
+    <AddProvider catalog={catalog} has={new Set(groups.map(({ provider }) => provider.id))} onServer={() => onFlow({ kind: 'server', profileId: stored.id, provider: null })}
+      onAdd={(id) => { setAdded(id); void allow(listedProvider(profile, id), { kind: 'all' }); }} />
   </div>;
 }
 
@@ -182,8 +207,7 @@ export function DraftProviders({ profile, onChange }: { profile: Held; onChange(
       const says = ['connected in a later step', ...(Object.keys(profile.roles).length ? [usedBy(profile, id)] : [])];
       return <ProviderCard key={id} group={group} state="none" says={says} menu={[{ label: 'Remove from this profile', run: () => allow([]) }]} onAllow={(change) => allow(allowedAfter(profile, group, change))} />;
     })}
-    <ModelCombobox ariaLabel="Add a provider" placeholder="Add a provider…" icon={glyph(Plus)} value="" options={catalog.providers.filter(({ id }) => !listed.has(id)).map(({ id, name, models }) => ({ value: id, label: name, provider: plural(models.length, 'model') }))}
-      onValueChange={(id) => { if (id) onChange(allowing(catalog.providers, id, 'all')); }} />
+    <AddProvider catalog={catalog} has={listed} onAdd={(id) => onChange(allowing(catalog.providers, id, 'all'))} />
   </div>;
 }
 

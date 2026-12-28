@@ -1,14 +1,14 @@
 // The dialogs of Team › Inference: setting a profile up, renaming, deleting and moving projects between profiles, who a
-// change is for, adding providers and model servers, and a profile's roles. Each says what stops before it does.
+// change is for, model servers, and a profile's roles. Each says what stops before it does.
 import { ROLE_NOTE_MAX, roleLabel, type ProfileForm } from '@gitspace/protocol/inference-profiles';
 import { Button, InputField, InputGroup } from '@gitspace/ui';
 import { useState, type ReactNode } from 'react';
 import { teamAccounts, useAutomations } from './inference-accounts.js';
 import { changed, type Desk, type OpenProfile } from './inference-desk.js';
 import { TextArea } from './fields.js';
-import { AllowList, AutomationsNote, Choose, FindModel, Labelled, LostList, ModelSelect, StopsNote } from './inference-kit.js';
+import { AutomationsNote, Choose, Labelled, LostList, ModelSelect, StopsNote } from './inference-kit.js';
 import {
-  all, aliasOf, allowedModels, allowing, defaultProfile, held, isBuiltInRole, listed, listedProvider, listedProviders, mainModel, paysText, percentLimit, places, plural, profileOfProject, roleIdOf, roleIds, roleNote, roleOf, roleSelector, runsOn, sameElsewhere, stopsIn,
+  all, aliasOf, allowedModels, allowing, defaultProfile, held, isBuiltInRole, listed, listedProviders, mainModel, paysText, percentLimit, places, plural, profileOfProject, roleIdOf, roleIds, roleNote, roleOf, roleSelector, runsOn, sameElsewhere, stopsIn,
   withRoleBack, withRoleLimit, withRoleModel, withRoleNote, withRoleThinking, type ProfileChange, type RoleAutomation, type Running, type Thinking,
 } from '@gitspace/protocol/inference-model';
 import { useRefreshNeedsYou } from '../inbox/data.js';
@@ -37,7 +37,7 @@ function stopping(desk: Desk, moves: readonly { projectId: string; to: Running |
 }
 
 // ── A profile's name, projects and end ──
-function RenameDialog({ desk, flow: { profileId }, onClose }: DialogProps<'rename' | 'delete' | 'default' | 'allow'>) {
+function RenameDialog({ desk, flow: { profileId }, onClose }: DialogProps<'rename' | 'delete' | 'default'>) {
   const was = desk.team.profiles.find(({ id }) => id === profileId)?.name ?? '';
   const [name, setName] = useState(was);
   const act = async () => {
@@ -52,7 +52,7 @@ function RenameDialog({ desk, flow: { profileId }, onClose }: DialogProps<'renam
   </ActionDialog>;
 }
 
-function DeleteDialog({ desk, flow: { profileId }, onClose, onGone }: DialogProps<'rename' | 'delete' | 'default' | 'allow'> & { onGone(): void }) {
+function DeleteDialog({ desk, flow: { profileId }, onClose, onGone }: DialogProps<'rename' | 'delete' | 'default'> & { onGone(): void }) {
   const used = desk.usedIn(profileId), { read } = useAutomations(used), profile = desk.team.profiles.find(({ id }) => id === profileId), to = defaultProfile(desk.team), next = to ? desk.open(to.id) : null;
   const count = desk.reads.reads.get(profileId)?.accounts.length ?? 0, names = used.map(desk.nameOf), name = profile?.name ?? '';
   return <ActionDialog id="delete-profile" title={`Delete ${name}?`} label="Delete profile" act={async () => {
@@ -68,7 +68,7 @@ function DeleteDialog({ desk, flow: { profileId }, onClose, onGone }: DialogProp
   </ActionDialog>;
 }
 
-function DefaultDialog({ desk, flow: { profileId }, onClose }: DialogProps<'rename' | 'delete' | 'default' | 'allow'>) {
+function DefaultDialog({ desk, flow: { profileId }, onClose }: DialogProps<'rename' | 'delete' | 'default'>) {
   const moving = desk.team.assignments.filter(({ followsDefault }) => followsDefault).map(({ projectId }) => projectId), { read } = useAutomations(moving);
   const now = defaultProfile(desk.team), open = desk.open(profileId), name = desk.team.profiles.find(({ id }) => id === profileId)?.name ?? '', runs = open ? runsOn(open.profile, open.on) : null;
   return <ActionDialog id="default-profile" title={`Make ${name} the team’s default?`} label="Make it the default" act={() => closing(desk.act(() => desk.inference.makeDefault(profileId), `${name} is the team’s default.`, now ? () => desk.inference.makeDefault(now.id) : undefined), onClose)} onClose={onClose}>
@@ -184,23 +184,7 @@ function DropProviderDialog({ desk, flow: { profileId, provider: id }, onClose }
   </ActionDialog>;
 }
 
-// ── Providers and model servers ──
-function AllowDialog({ desk, flow: { profileId }, onClose, onFlow }: DialogProps<'rename' | 'delete' | 'default' | 'allow'> & { onFlow(flow: InferenceFlow): void }) {
-  const open = desk.open(profileId);
-  const [added, setAdded] = useState<Readonly<Record<string, readonly string[] | 'all'>>>({});
-  const [find, setFind] = useState('');
-  if (!open) return null;
-  const { catalog } = open.profile, has = new Set(listedProviders(open.profile).map(({ provider }) => provider.id));
-  const change = all(...Object.entries(added).map(([id, on]) => allowing(catalog.providers, id, on))), draft = changed(open, change);
-  const groups = catalog.providers.filter(({ id }) => !has.has(id)).map(({ id }) => listedProvider(draft, id)), names = Object.keys(added).map((id) => catalog.provider(id).name);
-  return <ActionDialog id="add-provider" title="Add a provider" description="Tick what agents may use. You connect it next, or people connect their own." label="Add" ready={names.length > 0}
-    act={() => closing(desk.save(profileId, `${listed(names)} ${names.length > 1 ? 'are' : 'is'} on the list.`, change), onClose)} onClose={onClose}>
-    <FindModel models={groups.reduce((sum, { provider }) => sum + provider.models.length, 0)} value={find} onChange={setFind} />
-    <div className="max-h-[45dvh] overflow-y-auto pr-1"><AllowList tidy groups={groups} find={find} onTick={(id, _model, on) => setAdded((now) => { const { [id]: _was, ...others } = now; return on.length ? { ...others, [id]: on } : others; })} /></div>
-    <div><Button variant="tertiary" size="compact" onClick={() => onFlow({ kind: 'server', profileId, provider: null })}>A model server of your own…</Button></div>
-  </ActionDialog>;
-}
-
+// ── Model servers ──
 function ServerDialog({ desk, flow: { profileId, provider: id }, own, onClose }: DialogProps<'server'> & { own: boolean }) {
   const open = desk.open(profileId), was = open && id !== null ? serverOf(open.stored, id) : null;
   const [form, setForm] = useState<ServerForm>(() => ({ ...serverForm(was), ...(was ? {} : { api: id === null ? 'openai-completions' : '' }) }));
@@ -439,7 +423,6 @@ export function InferenceDialogs({ desk, flow, own, onFlow, onOpen }: { desk: De
     case 'rename': return <RenameDialog desk={desk} flow={flow} onClose={onClose} />;
     case 'delete': return <DeleteDialog desk={desk} flow={flow} onClose={onClose} onGone={() => onOpen(null)} />;
     case 'default': return <DefaultDialog desk={desk} flow={flow} onClose={onClose} />;
-    case 'allow': return <AllowDialog desk={desk} flow={flow} onClose={onClose} onFlow={onFlow} />;
     case 'move': return <MoveDialog desk={desk} flow={flow} onClose={onClose} />;
     case 'projects': return <ProjectsDialog desk={desk} flow={flow} onClose={onClose} />;
     case 'split': return <SplitDialog desk={desk} flow={flow} onClose={onClose} onFlow={onFlow} />;

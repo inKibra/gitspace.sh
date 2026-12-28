@@ -7,7 +7,7 @@ import type { CloudImageSelection } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import { rpcErrors, type PersonConnections, type PersonPresence, type PersonView, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, RegionShown, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SidebarInset, SidebarInsetTopbar, SidebarProvider, ThinkingIndicator, Tooltip } from '@gitspace/ui';
-import { createContext, lazy, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
+import { createContext, lazy, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
 import { ResultRpcProvider, useResultMutation, useResultQuery } from 'result-rpc/react';
 import { CreateWorkspaceDialog, EmptyState, OpenCreateWorkspaceContext, PageCanvas, PageHeader, type CreateWorkspaceLaunch, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { AccountWorkPages } from './AccountWorkPages.js';
@@ -1090,7 +1090,7 @@ function GitSpaceProduct() {
     try {
       await ensureGitSpaceProject();
       await saveSettings({ ...next, onboardingComplete: true });
-      const url = setProductRoute(new URL(window.location.href), 'projects');
+      const url = setProductRoute(new URL(window.location.href), 'agent');
       url.searchParams.delete('project');
       url.searchParams.delete('workspace');
       navigateProductUrl(url, 'replace');
@@ -1718,6 +1718,12 @@ function AccountProductRoute() {
   // The person's presence says which workspace this tab shows: a project's own space when no workspace is named.
   const shownWorkspace = isGlobalView(route) ? null : location.searchParams.get('workspace') ?? (route === 'agent' ? location.searchParams.get('project') : null);
   useEffect(() => liveNotices.reportWhere(shownWorkspace), [shownWorkspace]);
+  // GitSpace opens on the Board, and on the list of projects for somebody who has none yet: there one is made or joined.
+  // First-time setup comes before either.
+  const settings = useRetainedQueryValue(useAccountSettings(), 'account-settings'), account = useContext(AccountDirectoryContext);
+  const opensOn = route !== 'agent' || location.searchParams.has('project') || location.searchParams.get('mode') === 'onboarding' || settings?.onboardingComplete !== true || !account || account.loading ? null
+    : account.projects.some(({ lifecycle }) => lifecycle === 'active') ? 'board' : 'projects';
+  useLayoutEffect(() => { if (opensOn) navigateProductUrl(setProductRoute(new URL(window.location.href), opensOn), 'replace'); }, [opensOn]);
   const page = projectSettings ? <AccountProjectSettings projectId={projectSettings.projectId} page={projectSettings.page} atMenu={settingsAtMenu(location)} />
     : route === 'projects' ? <AccountWork />
       : route === 'board' || route === 'inbox' ? null

@@ -161,13 +161,6 @@ export function allowing(known: readonly ModelProvider[], provider: string, on: 
     return withSettings(form, { enabledModels: withModels(strings(settings.enabledModels), known, provider, on === 'all' || on.length === 0 ? on : unique([...on, ...others])) });
   };
 }
-/** What a tick or untick of `model`, or with null of the whole provider, leaves ticked. The last one ticked makes it the
- * whole provider. */
-export function ticked({ provider, on, whole }: ListedProvider, model: string | null): readonly string[] | 'all' {
-  if (model === null) return whole ? [] : 'all';
-  const next = on.includes(model) ? on.filter((id) => id !== model) : provider.models.map(({ id }) => id).filter((id) => id === model || on.includes(id));
-  return next.length > 0 && next.length === provider.models.length ? 'all' : next;
-}
 
 // ── Roles ──
 export const isBuiltInRole = (role: string): boolean => BUILT_IN_MODEL_ROLES.some((id) => id === role);

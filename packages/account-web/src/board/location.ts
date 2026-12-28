@@ -21,9 +21,9 @@ export function setBoard(projects: readonly string[]): void {
   navigateProductUrl(withProjects(new URL(window.location.href), projects), 'replace');
 }
 
-/** Folds the board, or the Inbox, back to the list with `open` open (null: none, the list alone). */
+/** Folds the board, or the Inbox, back to the list with `open` open (null: none, the projects beside the list). */
 export function foldBoard(open: { projectId: string; workspaceId: string } | null): void {
-  const url = setProductRoute(new URL(window.location.href), 'agent');
+  const url = setProductRoute(new URL(window.location.href), open ? 'agent' : 'projects');
   if (open) {
     url.searchParams.set('project', open.projectId);
     url.searchParams.set('workspace', open.workspaceId);

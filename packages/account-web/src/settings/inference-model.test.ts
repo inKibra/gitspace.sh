@@ -3,7 +3,7 @@ import { allowsModel, type ProfileForm } from '@gitspace/protocol/inference-prof
 import type { ProviderAccount } from '@gitspace/protocol';
 import { PROVIDERS, account, profile, providerViews, team } from './inference-fixture.js';
 import {
-  accountState, accountsIn, afterLosing, all, allowing, catalogOf, connectedBy, connectionFault, credentialName, held, limitChoices, limitPercent, listedProvider, listedProviders, lostTo, outWhy, ownPays, paysText, percentLimit, providerState, roleIdOf, roleOf, rolesAt, runsOn, someModels, stopsIn, ticked, tries, triesFor, undoing,
+  accountState, accountsIn, afterLosing, all, allowing, catalogOf, connectedBy, connectionFault, credentialName, held, limitChoices, limitPercent, listedProviders, lostTo, outWhy, ownPays, paysText, percentLimit, providerState, roleIdOf, roleOf, rolesAt, runsOn, someModels, stopsIn, tries, triesFor, undoing,
   withModels, withOwnFirst, withRoleBack, withRoleLimit, withRoleModel, withRoleNote, withRoleThinking, type RoleAutomation,
 } from '@gitspace/protocol/inference-model';
 
@@ -51,13 +51,6 @@ describe('ticking models', () => {
   it('keeps an image model the profile uses when one chat model of a whole provider is unticked', () => {
     const next = allowing(PROVIDERS, 'openai', ['gpt-6'])(formOf(['openai/*'], {}, { images: 'openai/gpt-image' }));
     expect(next.settings.enabledModels).toEqual(['openai/gpt-6', 'openai/gpt-image']);
-  });
-  it('reads the last model ticked as the whole provider, and unticks it whole', () => {
-    const list = listedProvider(read(formOf(['openai/gpt-6', 'openai/gpt-6-mini'])), 'openai');
-    expect(ticked(list, 'gpt-6-nano')).toBe('all');
-    expect(ticked(list, 'gpt-6')).toEqual(['gpt-6-mini']);
-    expect(ticked(list, null)).toBe('all');
-    expect(ticked(listedProvider(read(formOf(['openai/*'])), 'openai'), null)).toEqual([]);
   });
   it('allows nothing with an empty list, and lists a provider nobody knows any more so that it can be unticked', () => {
     expect(listedProviders(read(formOf([])))).toEqual([]);

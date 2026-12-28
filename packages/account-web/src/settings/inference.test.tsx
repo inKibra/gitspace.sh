@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { InferenceProvider } from '../InferenceContext.js';
+import { matchesModelQuery } from '../ModelCombobox.js';
 import { PROJECTS, account, automation, inferenceServer, team } from './inference-fixture.js';
 import { InferencePage, ProjectProfile } from './inference.js';
 import { MyInferencePage } from './my-inference.js';
@@ -145,6 +146,29 @@ it('adds a model at once, keeps what the other providers have, and takes it back
   expect(line()).toContain('Undone.');
   expect(patterns()).toEqual(before);
   expect(server.world.team.profiles[0]?.roleNotes.deep).toBe('For proofs.');
+});
+
+it('adds a provider with all its models from the list, finds it by a model too, and takes it back', async () => {
+  await open('/settings?page=inference&item=main');
+  const before = patterns();
+  await pick('Add a provider', 'OpenAI API');
+  expect(patterns()).toEqual(expect.arrayContaining(['claude-subscription/*', 'openai/*']));
+  expect(line()).toContain('All of OpenAI API is allowed in Default, new models too.');
+  const card = container.querySelector('[data-provider="openai"]');
+  expect(card?.textContent).toContain('no role uses it');
+  expect(card?.querySelector('[aria-label="Connect OpenAI API for the team…"]')).not.toBeNull();
+  await press('Undo');
+  expect(patterns()).toEqual(before);
+  expect(matchesModelQuery({ value: 'openai', label: 'OpenAI API', provider: '3 models', words: 'GPT-6 GPT-6 mini' }, 'gpt mini')).toBe(true);
+});
+
+it('begins setting up the default profile at the field that adds a provider', async () => {
+  const now = team();
+  await open('/settings?page=inference', { accounts: {}, team: { ...now, profiles: now.profiles.map((profile) => profile.id === 'main' ? { ...profile, settings: { enabledModels: [] } } : profile) } });
+  await press('Set up the default profile…');
+  expect(new URLSearchParams(window.location.search).get('item')).toBe('main');
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Add a provider');
+  expect(document.body.querySelectorAll('[role="option"]').length).toBeGreaterThan(1);
 });
 
 it('asks before a model goes that an automation runs on, and says the connection stays', async () => {

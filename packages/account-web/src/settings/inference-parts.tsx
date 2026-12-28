@@ -21,7 +21,7 @@ export interface RoleChange { text: string; change: ProfileChange }
 export type InferenceFlow =
   /** Sets up a new profile: from another's models and roles (`from`), with one change made, for some projects. */
   | { kind: 'new'; from: string | null; copy: boolean; name: string; projectIds: readonly string[]; change: RoleChange | null }
-  | { kind: 'rename' | 'delete' | 'default' | 'allow'; profileId: string }
+  | { kind: 'rename' | 'delete' | 'default'; profileId: string }
   | { kind: 'move'; projectId: string; to: string | null }
   | { kind: 'projects' }
   /** Another model for a role, where several projects use the profile or something stops. */
