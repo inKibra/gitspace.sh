@@ -15,6 +15,7 @@ import { glyph } from '../glyph.js';
 import { MediaPins } from '../resource-files.js';
 import { AskBlockView, AskSecureInputCall, AskTakeoverCall, EnvironmentCall, McpElicitationCall } from './AskCards.js';
 import { GhostAskCall } from '../ghost/GhostAskCall.js';
+import { AuthorFace } from './author.js';
 import { AutomationCard, CompactionRow, EventCard, Notice, NoticeRow, OutsideSyncRow, parseOutsideSyncNotice, PERMISSION_BADGE, WorkspaceReportRow } from './EventCards.js';
 import { Execution, SideAgents } from './ExecutionCard.js';
 import { MessageAttachments, MessageFiles, RichContent, userMessageMarkdown } from './RichContent.js';
@@ -114,10 +115,10 @@ export function TranscriptItemView({ item, active, onAnswer, state, onStateChang
         <GitSpaceMarkdown>{userMessageMarkdown(sent.text)}</GitSpaceMarkdown>
         <SentComments comments={messageComments(item.text)} />
       </>}</ChatMessage>;
-      // The person's message shows when it was sent under its bubble. The drive media a message embeds show at the
-      // versions it pinned them at.
+      // Under a message to the agent stand when it was sent and who wrote it. The drive media a message embeds show at
+      // the versions it pinned them at.
       const pinned = <MediaPins.Provider value={item.pins ?? null}>{message}</MediaPins.Provider>;
-      return item.role === 'user' && item.at ? <div className="flex min-w-0 flex-col items-end gap-0.5">{pinned}<ItemTime at={item.at} className="px-1" /></div> : pinned;
+      return item.role === 'user' && (item.at || item.by) ? <div className="flex min-w-0 flex-col items-end gap-1">{pinned}<span className="flex items-center gap-1.5 px-1"><ItemTime at={item.at} />{item.by ? <AuthorFace by={item.by} /> : null}</span></div> : pinned;
     }
     case 'thinking':
       return <ThinkingBlock active={active} text={item.text} state={state} onStateChange={onStateChange} />;

@@ -326,10 +326,10 @@ test('stored images show by the URL the workspace resolves, in rows and in full 
       await tx.appendEntry(root.id, { kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'shot', toolName: 'read', content: [{ type: 'image', mimeType: 'image/webp', data: stored }], isError: false, timestamp: 3 }] });
     }, context);
     const asked: string[][] = [];
-    const reader = createTranscriptReader(storage, none, undefined, async (names) => {
+    const reader = createTranscriptReader(storage, none, { imageUrl: async (names) => {
       asked.push([...names].sort());
       return new Map(names.filter(name => !name.includes(':ws-gone:')).map(name => [name, `/images/${encodeURIComponent(name)}`]));
-    });
+    } });
     const page = await reader.page(root.id, { generation: null, before: null, after: null, around: null });
     const rows = JSON.stringify(page.rows);
     expect(rows).toContain(`"url":"/images/${encodeURIComponent(`${stored};image/png`)}"`);
@@ -411,7 +411,7 @@ test('the reply the model is writing shows as pending text and thinking while it
     harness.resume();
     await started.promise;
     const partial = { role: 'assistant', content: [{ type: 'thinking', thinking: 'Weighing the options' }, { type: 'text', text: 'The first half of' }] };
-    const reader = createTranscriptReader(storage, none, undefined, undefined, async () => partial);
+    const reader = createTranscriptReader(storage, none, { inProgress: async () => partial });
     const page = (around: string | null = null, aroundOrdinal?: number) => reader.page(root.id, { generation: null, before: null, after: null, around, ...(aroundOrdinal === undefined ? {} : { aroundOrdinal }) });
     const streamingPage = await page();
     const streaming = streamingPage.rows.map(row => row.item);
@@ -485,7 +485,10 @@ test('a reply whose block the agent corrected shows once, as one message row wit
     await root.waitForIdle(context);
     expect(requests).toBe(3);
     const corrections = async (id: ConversationId) => (await runtime.harness.snapshot(BlockCorrectionsDoc, id, context))?.replies ?? {};
-    const { rows } = await createTranscriptReader(storage, none, undefined, undefined, undefined, corrections).page(root.id, { generation: null, before: null, after: null, around: null });
+    const by = { kind: 'person' as const, principalId: 'p-maya', via: 'Claude' };
+    const { rows } = await createTranscriptReader(storage, none, { blockCorrections: corrections, messageAuthors: requestIds => Object.fromEntries(requestIds.map(requestId => [requestId, requestId === 'draw' ? by : { kind: 'agent' }])) }).page(root.id, { generation: null, before: null, after: null, around: null });
+    // Only the message names who wrote it: nothing the agent wrote does.
+    expect(rows.flatMap(row => row.item.type === 'message' ? [[row.item.role, row.item.by]] : [])).toEqual([['user', by], ['assistant', undefined]]);
     const entries = (await root.entries({}, 64, undefined, context)).items.toReversed();
     const [input] = entries;
     const stored = entries.find(entry => entry.kind === 'pi.assistant');
@@ -546,7 +549,7 @@ test('a message shows a drive file it embeds at the version it had when stored: 
     expect(files[dot]).toBe(blue);
     const media = async (id: ConversationId) => (await runtime.harness.snapshot(MediaPinsDoc, id, context)) ?? { inputs: {}, replies: {} };
     // A fresh read of the stored rows, as after a reload.
-    const { rows } = await createTranscriptReader(storage, none, undefined, undefined, undefined, undefined, media).page(root.id, { generation: null, before: null, after: null, around: null });
+    const { rows } = await createTranscriptReader(storage, none, { mediaPins: media }).page(root.id, { generation: null, before: null, after: null, around: null });
     const messages = rows.flatMap(row => row.item.type === 'message' ? [{ role: row.item.role, text: row.item.text, pins: row.item.pins }] : []);
     expect(messages).toEqual([
       { role: 'user', text: `Draw this: ![mine](${dot})`, pins: { [dot]: red } },

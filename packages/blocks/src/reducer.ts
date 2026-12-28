@@ -1,6 +1,6 @@
 import { planQuestions } from './approval.js';
 import { providerErrorText } from './provider-error.js';
-import { CHATTER_DIGEST_ENTRY, WORKSPACE_REPORT_ENTRY, askAnswererSchema, chatterDigestDetailsSchema, mediaPinsSchema, messageCorrectionsSchema, workspaceTurnReportSchema, type AskBlock, type MessageImage, type RichContentBlock, type ToolCallBlock, type TransportBlock, type TurnBlock, type todoBlockSchema } from './model.js';
+import { CHATTER_DIGEST_ENTRY, WORKSPACE_REPORT_ENTRY, askAnswererSchema, chatterDigestDetailsSchema, mediaPinsSchema, messageAuthorSchema, messageCorrectionsSchema, workspaceTurnReportSchema, type AskBlock, type MessageImage, type RichContentBlock, type ToolCallBlock, type TransportBlock, type TurnBlock, type todoBlockSchema } from './model.js';
 import type { z } from 'zod';
 import type { TranscriptItem } from './history.js';
 import { executionIdentity, executionSettled, extractExecutions, mergeExecution } from './execution.js';
@@ -490,7 +490,8 @@ export class TranscriptProjector {
         if (this.#current?.hasContent) this.#commit('done');
         const turn = this.#ensureTurn(event);
         const pins = mediaPinsSchema.safeParse(event.payload.pins).data;
-        this.#write({ id: userRowId(turn.id), type: 'message', role: 'user', text, ...(images.length ? { images } : {}), ...(pins ? { pins } : {}), ...createdAt(event) });
+        const by = messageAuthorSchema.safeParse(event.payload.by).data;
+        this.#write({ id: userRowId(turn.id), type: 'message', role: 'user', text, ...(images.length ? { images } : {}), ...(pins ? { pins } : {}), ...(by ? { by } : {}), ...createdAt(event) });
         return;
       }
       const turn = this.#ensureTurn(event);

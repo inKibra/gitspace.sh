@@ -34,7 +34,7 @@ import { lastWords } from './last-words.js';
 import { assistantTurnChanged } from './assistant-thread.js';
 import { notifyMachines } from './machine-notices.js';
 import { notifyBrowsers } from './live-notices.js';
-import { othersWords } from './turn-words.js';
+import { messageAuthors, othersWords } from './turn-words.js';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { WORKSPACE_PREVIEW_MAX, type WorkspaceWords, type WorkspaceWork } from '@gitspace/protocol/account-directory';
 import { WORK_WORDS_MAX } from '@gitspace/protocol-workspace';
@@ -325,6 +325,7 @@ export async function createAccountWorkspaceRuntime(
     repositories: () => workspaceRepositories(readWorkspaceMetadata(ctx.storage) ?? {}),
     attachmentRenditions,
     imageUrl: images.urls,
+    messageAuthors: messageAuthors(ctx.storage),
     // Every repository's first checkpoint is on the workspace branch, in its own Artifacts repository. A base workspace's
     // other repositories are the project-level copies of them (`projectCode`): each is imported first and starts on its
     // own base branch.

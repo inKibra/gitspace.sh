@@ -24,6 +24,13 @@ export const messageCorrectionsSchema = z.array(blockCorrectionSchema.extend({ p
 /** The version (`sha256:…`) each drive file a stored message embeds had when the message was stored, by its address
  * (`parseResourceUri(...).url`); a transcript event of a stored message carries them as `payload.pins`. */
 export const mediaPinsSchema = z.record(z.string(), z.string());
+/** Who wrote a message to an agent: a person or a bot by their principal, `via` the app they wrote it in (null: GitSpace
+ * itself), or another agent. A transcript event of a stored message carries it as `payload.by`. */
+export const messageAuthorSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('person'), principalId: z.string().min(1), via: z.string().nullable() }),
+  z.object({ kind: z.literal('agent') }),
+]);
+export type MessageAuthor = z.infer<typeof messageAuthorSchema>;
 
 export const messageBlockSchema = base.extend({
   type: z.literal('message'),
@@ -35,6 +42,8 @@ export const messageBlockSchema = base.extend({
   corrected: z.array(blockCorrectionSchema).optional(),
   /** Its embedded drive media's versions when it was stored; a file it embeds that is not here shows as it is now. */
   pins: mediaPinsSchema.optional(),
+  /** Who wrote a message to the agent; absent for the agent's own and for one from before authors were recorded. */
+  by: messageAuthorSchema.optional(),
   at,
 });
 

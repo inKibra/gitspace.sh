@@ -4,7 +4,9 @@
 // someone who does not hold the workspace, a comment, an automation, another agent) end that for the rest of the turn.
 // So that they do not end it unasked, what agents, automations and comments say waits for such a turn to end.
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
+import type { MessageAuthor } from '@gitspace/blocks';
 import type { ConversationEvent, OthersWords } from '@gitspace/runtime-core';
+import type { MessageAuthorsReader } from '@gitspace/runtime-workspace-do';
 import { actingFor, type ActingPerson, type AdmissionActor } from './acting-person.js';
 import { accountObject } from './account-objects.js';
 import { shellsReaching } from './secret-delivery.js';
@@ -16,6 +18,19 @@ export interface OtherAuthor { readonly author: string; readonly how: string }
 /** Request `requestId`, which runs as somebody, holds words of `by`'s. */
 export function recordRequestWords(storage: DurableObjectStorage, requestId: string, by: OtherAuthor): void {
   storage.sql.exec('INSERT OR IGNORE INTO request_words(request_id, author, how) VALUES (?, ?, ?)', requestId, by.author, by.how);
+}
+
+/** Who wrote a workspace's messages, as its transcript shows them: who gave an answer, also when the turn it started runs
+ * as somebody else; an agent for what the project agent or the stack's head sent; else whose prompt it is. Nobody for a
+ * prompt the system sent, which shows as what sent it. */
+export function messageAuthors(storage: DurableObjectStorage): MessageAuthorsReader {
+  return requestIds => Object.fromEntries(storage.sql.exec<{ request_id: string; principal_id: string; via: string | null; author: string | null; how: string | null }>(
+    'SELECT p.request_id, p.principal_id, p.via, w.author, w.how FROM turn_prompts p LEFT JOIN request_words w ON w.request_id=p.request_id WHERE p.request_id IN (SELECT value FROM json_each(?))', JSON.stringify(requestIds),
+  ).toArray().flatMap(({ request_id: requestId, principal_id: principalId, via, author, how }): [string, MessageAuthor][] => {
+    if (author !== null && how === 'answered') return [[requestId, { kind: 'person', principalId: author, via: null }]];
+    if (author === SYSTEM_ACTOR) return [[requestId, { kind: 'agent' }]];
+    return principalId === SYSTEM_ACTOR ? [] : [[requestId, { kind: 'person', principalId, via }]];
+  }));
 }
 
 function enterTurn(storage: DurableObjectStorage, turnId: string, by: OtherAuthor): void {

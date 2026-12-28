@@ -1,7 +1,7 @@
 import { AssistantEntry, CompactionEntry, ToolResultEntry, ToolTask, type Conversation, type ConversationId, type Cursor, type EntryRecord, type Storage, type TaskQuery } from '@earendil-works/pi-durable';
 import type { Message } from '@earendil-works/pi-ai';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { PI_ENTRY_ORDINALS as ENTRY_ORDINALS, TranscriptProjector, WORKSPACE_REPORT_ENTRY, openerAt, piSessionId, previewTranscriptItem, transcriptContentRequestSchema, transcriptPageRequestSchema, turnRowId, TRANSCRIPT_CONTENT_CHARACTERS, TRANSCRIPT_PAGE_BYTES, TRANSCRIPT_PAGE_ROWS, type TranscriptContentPage, type TranscriptContentRequest, type TranscriptEventInput, type TranscriptItem, type TranscriptPage, type TranscriptPageRequest, type TranscriptRow } from '@gitspace/blocks';
+import { PI_ENTRY_ORDINALS as ENTRY_ORDINALS, TranscriptProjector, WORKSPACE_REPORT_ENTRY, openerAt, piSessionId, previewTranscriptItem, transcriptContentRequestSchema, transcriptPageRequestSchema, turnRowId, TRANSCRIPT_CONTENT_CHARACTERS, TRANSCRIPT_PAGE_BYTES, TRANSCRIPT_PAGE_ROWS, type MessageAuthor, type TranscriptContentPage, type TranscriptContentRequest, type TranscriptEventInput, type TranscriptItem, type TranscriptPage, type TranscriptPageRequest, type TranscriptRow } from '@gitspace/blocks';
 import type { RuntimeToolResult } from '@gitspace/protocol-runtime';
 import type { TranscriptEvent } from '@gitspace/protocol-runtime/session-controls';
 import type { RuntimeTranscriptRange } from '@gitspace/runtime-core/history';
@@ -266,10 +266,17 @@ export type BlockCorrectionsReader = (conversationId: ConversationId) => Promise
 /** The versions a conversation's messages pin their embedded drive media at (`MediaPinsDoc`). */
 export type MediaPins = { readonly inputs: Readonly<Record<string, Readonly<Record<string, string>>>>; readonly replies: Readonly<Record<string, Readonly<Record<string, string>>>> };
 export type MediaPinsReader = (conversationId: ConversationId) => Promise<MediaPins>;
+/** Who wrote the messages of the requests `requestIds`, by request id; one from before authors were recorded is left out. */
+export type MessageAuthorsReader = (requestIds: readonly string[]) => Readonly<Record<string, MessageAuthor>>;
+/** What a transcript shows beside Pi's entries; each is left out where nobody keeps it. */
+export type TranscriptExtras = {
+  readonly executorResult?: ExecutorResultReader; readonly imageUrl?: TranscriptImageUrl; readonly inProgress?: InProgressReply;
+  readonly blockCorrections?: BlockCorrectionsReader; readonly mediaPins?: MediaPinsReader; readonly messageAuthors?: MessageAuthorsReader;
+};
 /** Transcript pages are projected per request from small windows of Pi entries, each told the name of the turn it
  * starts in. Nothing is persisted: Pi's entries and submissions are the only transcript storage. A block fix step shows
- * nothing, a reply shows with its block corrections, and a message with its media pins. */
-export function createTranscriptReader(storage: Storage, withdrawn: WithdrawnNotices, executorResult?: ExecutorResultReader, imageUrl?: TranscriptImageUrl, inProgress?: InProgressReply, blockCorrections?: BlockCorrectionsReader, mediaPins?: MediaPinsReader) {
+ * nothing, a reply shows with its block corrections, and a message with its author and its media pins. */
+export function createTranscriptReader(storage: Storage, withdrawn: WithdrawnNotices, { executorResult, imageUrl, inProgress, blockCorrections, mediaPins, messageAuthors }: TranscriptExtras = {}) {
   async function live(conversationId: ConversationId): Promise<boolean> {
     for (const status of LIVE_STATUSES) {
       const query: TaskQuery = { conversationId, status, background: false };
@@ -408,6 +415,7 @@ export function createTranscriptReader(storage: Storage, withdrawn: WithdrawnNot
     // A window inside a turn names it as a window starting at its input would, so a row has one ID in every window.
     const opener = openerAt(openers.ids, view.first);
     if (opener !== undefined && opener !== view.first) projector.apply({ sessionId, ordinal: opener * ENTRY_ORDINALS, kind: 'turn_start', payload: {} });
+    const authors = messageAuthors?.(view.entries.flatMap(entry => openers.requests[String(entry.id)] ?? [])) ?? {};
     for (const entry of view.entries) {
       entryId = Number(entry.id);
       written = 0;
@@ -419,11 +427,13 @@ export function createTranscriptReader(storage: Storage, withdrawn: WithdrawnNot
       // A person's message pins under its request id, a reply under its model message's timestamp.
       const input = openers.requests[String(entry.id)];
       const pinsOf = (message: Message) => message.role === 'user' ? (input === undefined ? undefined : openers.media.inputs[input]) : message.role === 'assistant' ? openers.media.replies[String(message.timestamp)] : undefined;
+      const by = input === undefined ? undefined : authors[input];
       for (const event of entryEvents(entry, executorResult, withdrawn, correction, pinsOf)) {
         const shown = opens ? event : inTurn(event, entry);
         // A compaction's row counts the turns opened before its head: those its summary replaced.
         const head = event.kind === 'compaction' ? event.payload.head : undefined;
-        projector.apply({ ...shown, ...(typeof head === 'number' ? { payload: { ...shown.payload, summarizedTurns: openers.ids.filter(id => id * ENTRY_ORDINALS < head).length } } : {}), sessionId });
+        const extra = typeof head === 'number' ? { summarizedTurns: openers.ids.filter(id => id * ENTRY_ORDINALS < head).length } : by ? { by } : null;
+        projector.apply({ ...shown, ...(extra ? { payload: { ...shown.payload, ...extra } } : {}), sessionId });
       }
       const notice = noticeEvent(entry);
       if (notice) projector.apply({ ...notice, sessionId });

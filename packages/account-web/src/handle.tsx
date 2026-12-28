@@ -82,7 +82,8 @@ export function useHandleHolders(workspaceId: string, statuses: WorkspaceStatuse
 }
 const NO_HOLDERS: readonly string[] = [];
 
-function initials(name: string): string {
+/** Up to two letters a name starts with, for its avatar. */
+export function initials(name: string): string {
   return name.split(/\s+/u).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase() ?? '').join('') || '?';
 }
 

@@ -6,6 +6,7 @@ import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { commentsMessage } from '@gitspace/protocol-runtime/comments';
 import { expect, it } from 'vitest';
 import { lastWords } from '../src/last-words.js';
+import { messageAuthors, recordRequestWords } from '../src/turn-words.js';
 
 type Messages = RuntimeSnapshot['conversations'][number]['messages'];
 const START = Date.parse('2026-12-01T10:00:00.000Z');
@@ -54,4 +55,30 @@ it('a workspace’s row says what was asked for and what its guide is called', a
   await index.setWorkspaceGuide({ projectId, workspaceId, title: 'What the bread costs' });
   const row = () => runInDurableObject(index, (instance) => instance['statusRows'](workspaceId)[0]);
   expect(await row()).toMatchObject({ asked, guide: 'What the bread costs' });
+});
+
+it('says who wrote each message: who sent it and through which app, who answered, or another agent', async () => {
+  const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:space-${crypto.randomUUID()}`);
+  await runInDurableObject(space, async (_instance, { storage }) => {
+    const prompt = (id: string, principal: string, via: string | null) => storage.sql.exec('INSERT INTO turn_prompts(request_id,turn_id,principal_id,via,device_id,at) VALUES(?,?,?,?,NULL,0)', id, id, principal, via);
+    prompt('typed', 'p-maya', null);
+    prompt('client', 'p-maya', 'Claude');
+    // Theo answered a question of Maya's turn, which goes on as hers.
+    prompt('answer', 'p-maya', null);
+    recordRequestWords(storage, 'answer', { author: 'p-theo', how: 'answered' });
+    // The project agent wrote it in a turn of Maya's.
+    prompt('sent', 'p-maya', null);
+    recordRequestWords(storage, 'sent', { author: SYSTEM_ACTOR, how: 'wrote' });
+    // Maya mentions a capture Theo commented on: the message is still hers.
+    prompt('capture', 'p-maya', null);
+    recordRequestWords(storage, 'capture', { author: 'p-theo', how: 'commented' });
+    prompt('automation', SYSTEM_ACTOR, null);
+    expect(messageAuthors(storage)(['typed', 'client', 'answer', 'sent', 'capture', 'automation', 'before-it-was-kept'])).toEqual({
+      typed: { kind: 'person', principalId: 'p-maya', via: null },
+      client: { kind: 'person', principalId: 'p-maya', via: 'Claude' },
+      answer: { kind: 'person', principalId: 'p-theo', via: null },
+      sent: { kind: 'agent' },
+      capture: { kind: 'person', principalId: 'p-maya', via: null },
+    });
+  });
 });

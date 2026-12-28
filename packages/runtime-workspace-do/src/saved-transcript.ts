@@ -5,7 +5,7 @@ import type { TranscriptContentPage, TranscriptContentRequest, TranscriptPage, T
 import type { RuntimeTranscriptRange } from '@gitspace/runtime-core/history';
 import { DurableObjectSqliteDatabase } from './sqlite.js';
 import { createStorageReads } from './storage-reads.js';
-import { createTranscriptReader, transcriptResponse, type RuntimeTranscriptFormat } from './transcript.js';
+import { createTranscriptReader, transcriptResponse, type MessageAuthorsReader, type RuntimeTranscriptFormat } from './transcript.js';
 import { createWithdrawnNotices } from './withdrawn-notices.js';
 const ctx = BACKGROUND_CONTEXT;
 
@@ -30,13 +30,14 @@ export async function openReadOnlyStorage(durable: DurableObjectStorage): Promis
   return SqliteStorage.open(new DurableObjectSqliteDatabase(durable, createStorageReads()));
 }
 
-/** Reads a saved transcript page directly from Durable Object SQLite without opening or waking the workspace runtime. */
-export async function readSavedTranscriptPage(durable: DurableObjectStorage, request: TranscriptPageRequest): Promise<TranscriptPage> {
+/** Reads a saved transcript page directly from Durable Object SQLite without opening or waking the workspace runtime;
+ * `messageAuthors`: who wrote its messages. */
+export async function readSavedTranscriptPage(durable: DurableObjectStorage, request: TranscriptPageRequest, messageAuthors: MessageAuthorsReader): Promise<TranscriptPage> {
   if (!hasConversationsTable(durable)) throw new Error('This workspace has no conversation yet');
   const storage = await openReadOnlyStorage(durable);
   const main = await findSavedMainConversation(durable, storage);
   if (!main) throw new Error('This workspace has no conversation yet');
-  const reader = createTranscriptReader(storage, createWithdrawnNotices(durable.sql));
+  const reader = createTranscriptReader(storage, createWithdrawnNotices(durable.sql), { messageAuthors });
   return reader.page(main.id, request);
 }
 

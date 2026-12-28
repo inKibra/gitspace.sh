@@ -54,7 +54,7 @@ import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetad
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, recordAutomation, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
 import { appendAuditBestEffort, askerRefusal, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, principalRefusal, recordPrompt, startedRunningTurn, SYSTEM_TURN_ACTOR, teamMember, turnStartersSince, type TurnActor } from './turn-starters.js';
-import { othersWords, turnOff } from './turn-words.js';
+import { messageAuthors, othersWords, turnOff } from './turn-words.js';
 import { handleRefusal } from './runtime-access.js';
 import { claimFreeWorkspaceHandle } from './cloud-workspace-lifecycle.js';
 import { machineWorkRefusal } from './machine-access.js';
@@ -2434,7 +2434,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (!result.transcriptPage) throw new Error('Cloud transcript page is unavailable');
       return Response.json(result.transcriptPage);
     }
-    return Response.json(await readSavedTranscriptPage(this.ctx.storage, request as never));
+    return Response.json(await readSavedTranscriptPage(this.ctx.storage, request as never, messageAuthors(this.ctx.storage)));
   }
 
   /** Reads saved Inspector transcript row content without waking a closed or crash-looping runtime. */
