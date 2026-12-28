@@ -551,6 +551,8 @@ function useProductLocation(): URL {
   useEffect(() => {
     const changed = () => setLocation(new URL(window.location.href));
     window.addEventListener('popstate', changed);
+    // A part inside this one may have gone to another address before this listened.
+    setLocation((now) => now.href === window.location.href ? now : new URL(window.location.href));
     return () => window.removeEventListener('popstate', changed);
   }, []);
   return location;
@@ -1719,10 +1721,10 @@ function AccountProductRoute() {
   const shownWorkspace = isGlobalView(route) ? null : location.searchParams.get('workspace') ?? (route === 'agent' ? location.searchParams.get('project') : null);
   useEffect(() => liveNotices.reportWhere(shownWorkspace), [shownWorkspace]);
   // GitSpace opens on the Board, and on the list of projects for somebody who has none yet: there one is made or joined.
-  // First-time setup comes before either.
-  const settings = useRetainedQueryValue(useAccountSettings(), 'account-settings'), account = useContext(AccountDirectoryContext);
-  const opensOn = route !== 'agent' || location.searchParams.has('project') || location.searchParams.get('mode') === 'onboarding' || settings?.onboardingComplete !== true || !account || account.loading ? null
-    : account.projects.some(({ lifecycle }) => lifecycle === 'active') ? 'board' : 'projects';
+  // First-time setup comes before either, and nothing is decided before the projects were read.
+  const settings = useRetainedQueryValue(useAccountSettings(), 'account-settings'), projects = useAccountDirectorySnapshot().value?.projects;
+  const opensOn = route !== 'agent' || location.searchParams.has('project') || location.searchParams.get('mode') === 'onboarding' || settings?.onboardingComplete !== true || !projects ? null
+    : projects.some(({ lifecycle }) => lifecycle === 'active') ? 'board' : 'projects';
   useLayoutEffect(() => { if (opensOn) navigateProductUrl(setProductRoute(new URL(window.location.href), opensOn), 'replace'); }, [opensOn]);
   const page = projectSettings ? <AccountProjectSettings projectId={projectSettings.projectId} page={projectSettings.page} atMenu={settingsAtMenu(location)} />
     : route === 'projects' ? <AccountWork />

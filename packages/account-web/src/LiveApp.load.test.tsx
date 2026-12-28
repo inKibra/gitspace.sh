@@ -41,8 +41,12 @@ const device = vi.hoisted(() => ({ deviceId: 'device-a', userId: 'user-a', label
 
 vi.mock('./rpc-client.js', () => ({ homeRpcUrl: '/rpc', rpcClient: rpc.client }));
 vi.mock('./device.js', async (importOriginal) => ({ ...await importOriginal<typeof Device>(), loadDevice: async () => device }));
-// The account directory socket never opens in these tests: nothing the workspace shows may wait for it.
-vi.mock('./account-directory-transport.js', () => ({ accountDirectorySource: async function* (): AsyncGenerator<never> { await Promise.withResolvers<void>().promise; } }));
+// The account directory socket answers only in a test that lists the account: nothing the workspace shows may wait for it.
+const directory = vi.hoisted((): { read: Promise<unknown> | null } => ({ read: null }));
+vi.mock('./account-directory-transport.js', () => ({ accountDirectorySource: async function* () {
+  if (directory.read) yield { status: 'ok', value: { type: 'snapshot', resource: 'account-directory', cursor: 1, revision: 1, previous: null, value: await directory.read } };
+  await Promise.withResolvers<void>().promise;
+} }));
 vi.mock('result-rpc/react', async () => {
   const { useEffect, useState } = await vi.importActual<typeof React>('react');
   return {
@@ -119,6 +123,7 @@ afterEach(async () => {
   root = null;
   container.remove();
   vi.unstubAllGlobals();
+  directory.read = null;
 });
 
 it('requests the workspace’s reads while the account settings batch is still unanswered', async () => {
@@ -186,4 +191,17 @@ it('opens an old Plugins → Browsers link as You › Browsers, a full page in p
   await act(async () => { container.querySelector<HTMLElement>('[data-back]')?.click(); });
   await vi.waitFor(() => expect(frame()?.inert).toBe(false), { timeout: PAGE_LOAD_MS });
   expect(window.location.pathname).toBe('/board');
+});
+
+it('opens on the projects for somebody who has none, once that is known', async () => {
+  window.history.replaceState(null, '', '/');
+  const user = { version: 1, revision: 2, onboardingComplete: true, profile: { displayName: 'Robin Meadowlark', handle: 'meadowlark' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'browser' };
+  rpc.answers.set('settings.state', async () => ({ status: 'ok', value: { user, runtime: { generation: 1, content: '', checksum: '', updatedAt: stamp, updatedBy: 'browser' }, git: null } }));
+  const listed = Promise.withResolvers<unknown>();
+  directory.read = listed.promise;
+  await load();
+  await vi.waitFor(() => expect(container.querySelector('h1')?.textContent).toContain('Projects'), { timeout: PAGE_LOAD_MS });
+  expect(window.location.pathname).toBe('/');
+  listed.resolve({ projects: [], workspaces: [], placements: [], machines: [], projectRevisions: {} });
+  await vi.waitFor(() => expect(window.location.pathname).toBe('/projects'), { timeout: PAGE_LOAD_MS });
 });
