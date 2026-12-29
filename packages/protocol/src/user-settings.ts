@@ -131,8 +131,19 @@ export function parseRuntimeSettings(value: unknown): RuntimeSettings {
 }
 
 /** GitSpace's values for runtime settings left unset, where they differ from pi's: everything queued while the agent
- * works (steers at the next tool boundary, follow-ups when it finishes) goes in together as one turn. */
-export const RUNTIME_SETTING_DEFAULTS: Pick<RuntimeSettings, 'steeringMode' | 'followUpMode'> = { steeringMode: 'all', followUpMode: 'all' };
+ * works (steers at the next tool boundary, follow-ups when it finishes) goes in together as one turn; a model request
+ * that failed for a moment is tried again after 3, 6, 12, 24 and 48 seconds, so a provider may be away for a minute and
+ * a half before the run waits for a person. */
+export const RUNTIME_SETTING_DEFAULTS = { steeringMode: 'all', followUpMode: 'all', retry: { maxRetries: 5, baseDelayMs: 3_000 } } satisfies RuntimeSettings;
+/** `value` with GitSpace's own defaults for what it leaves unset. */
+export function withRuntimeDefaults(value: RuntimeSettings): RuntimeSettings {
+  return { ...RUNTIME_SETTING_DEFAULTS, ...value, retry: { ...RUNTIME_SETTING_DEFAULTS.retry, ...value.retry } };
+}
+
+/** The setting at `path` (`retry.maxRetries`) of `settings`; undefined when it is unset. */
+function settingAt(settings: RuntimeSettings, path: string): unknown {
+  return path.split('.').reduce<unknown>((found, part) => typeof found === 'object' && found !== null ? Object.entries(found).find(([key]) => key === part)?.[1] : undefined, settings);
+}
 
 export function runtimeSettingsView(value: RuntimeSettings): RuntimeSettingSchemaItem[] {
   const rows: Array<[string, string, RuntimeSettingSchemaItem['kind'], string[]]> = [
@@ -149,11 +160,9 @@ export function runtimeSettingsView(value: RuntimeSettings): RuntimeSettingSchem
     ['followUpMode', 'Follow-up delivery', 'enum', ['all', 'one-at-a-time']],
   ];
   return rows.map(([path, label, kind, options]) => {
-    let selected: unknown = value;
-    for (const part of path.split('.')) selected = selected && typeof selected === 'object' ? (selected as Record<string, unknown>)[part] : undefined;
-    const fallback = Object.entries(RUNTIME_SETTING_DEFAULTS).find(([key]) => key === path)?.[1];
-    return { path, label, tab: 'runtime', kind, value: (selected ?? null) as RuntimeSettingValue, options, credential: false, ...(fallback === undefined ? {} : { defaultJson: JSON.stringify(fallback) }),
-      description: fallback === undefined ? 'Applies to newly opened cloud sessions. Unset values use Pi runtime defaults.' : `Applies to newly opened cloud sessions. Unset: ${fallback}, so everything queued goes in together.` };
+    const fallback = settingAt(RUNTIME_SETTING_DEFAULTS, path);
+    return { path, label, tab: 'runtime', kind, value: (settingAt(value, path) ?? null) as RuntimeSettingValue, options, credential: false, ...(fallback === undefined ? {} : { defaultJson: JSON.stringify(fallback) }),
+      description: `Applies to newly opened cloud sessions. ${fallback === undefined ? 'Unset values use Pi runtime defaults.' : `Unset: ${fallback}${kind === 'enum' ? ', so everything queued goes in together' : ''}.`}` };
   });
 }
 

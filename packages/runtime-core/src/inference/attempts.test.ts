@@ -162,6 +162,20 @@ it('names what a request carried when its connection to the provider is lost, be
   expect(cut.errorMessage).toMatch(measures);
   const refused = await (await catalogSending(async () => new Response('{}', { status: 400 }))).streamSimple(chat, context).result();
   expect(refused.errorMessage).toBe('Provider answered 400');
+  // Node's own words for a broken connection, which pi alone would stop at.
+  for (const code of ['read ECONNRESET', 'connect ETIMEDOUT 192.0.2.1:443', 'ECONNREFUSED: Unable to connect.']) {
+    const coded = await (await catalogSending(async () => { throw new Error(code); })).streamSimple(chat, context).result();
+    expect(coded.errorMessage?.startsWith(`Connection error: ${code} (after `)).toBe(true);
+    expect(isRetryableAssistantError(coded)).toBe(true);
+  }
+});
+
+it('tries again a request whose inference worker ended without an answer', async () => {
+  const silent: AttemptRunner = async function* () { /* Its isolate ended before the first event. */ };
+  const catalog = await models(silent, [provider([])]);
+  const result = await catalog.streamSimple(chat, context).result();
+  expect(result.errorMessage).toContain('The inference worker ended without an answer');
+  expect(isRetryableAssistantError(result)).toBe(true);
 });
 
 it('streams a long tool call across the attempt boundary in bytes linear in its arguments, every delta still carrying the message so far', async () => {

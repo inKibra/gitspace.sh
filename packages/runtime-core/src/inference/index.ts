@@ -42,6 +42,14 @@ export { claudeCode, XxHash64, type ClaudeCodeTransport } from './claude-code-re
 export { imageDimensions, omitLostImages } from './image-limits.js';
 export type { AttachmentRendition } from './attachments.js';
 
+/** A connection that broke, was refused or timed out, as the system names it. */
+const CONNECTION_CODE = /\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH)\b/u;
+/** `message` in words pi tries a request again for (`isRetryableAssistantError`): it knows a lost connection by its
+ * sentences, and stops at the bare code a client on Node's `http` passes on ("read ECONNRESET"). */
+function connectionWords(message: string): string {
+  return CONNECTION_CODE.test(message) ? `Connection error: ${message}` : message;
+}
+
 export type VaultModelsOptions = {
   profileId: string;
   /** Every conversation of a workspace starts on the same account; see `orderedAccounts`. */
@@ -512,18 +520,20 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
             events += 1;
             if (event.type === 'text_delta' || event.type === 'thinking_delta' || event.type === 'toolcall_delta') characters += event.delta.length;
             ended = event.type === 'done' || event.type === 'error';
-            yield event.type === 'error' && isRetryableAssistantError(event.error) ? { ...event, error: { ...event.error, errorMessage: measured(event.error.errorMessage ?? 'The model request failed') } } : event;
+            if (event.type !== 'error') { yield event; continue; }
+            const error = { ...event.error, errorMessage: connectionWords(event.error.errorMessage ?? 'The model request failed') };
+            yield isRetryableAssistantError(error) ? { ...event, error: { ...error, errorMessage: measured(error.errorMessage) } } : event;
           }
         } catch (error) {
           if (request?.signal?.aborted) throw error;
           // The runner's stream broke (its isolate ended): the attempt ends as a provider's error would.
-          yield ending('error', measured(error instanceof Error ? error.message : String(error)));
+          yield ending('error', measured(connectionWords(error instanceof Error ? error.message : String(error))));
           return;
         }
         // A stream cancelled by an abort, or cut off with its worker, ends as a provider's would: with an error event, so
         // the request settles instead of waiting for an answer that cannot come.
         if (ended) return;
-        yield request?.signal?.aborted === true ? ending('aborted', 'Request was aborted') : ending('error', measured('The inference worker ended the request without an answer'));
+        yield request?.signal?.aborted === true ? ending('aborted', 'Request was aborted') : ending('error', measured('The inference worker ended without an answer'));
       };
     }
     const facadeAt = (at: readonly AnyModel[]): ProfileModels => { const facade: ProfileModels = {

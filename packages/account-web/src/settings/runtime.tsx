@@ -20,8 +20,8 @@ const HELP: Readonly<Record<string, string>> = {
   'compaction.backgroundTokens': 'How early the summing up starts, while the agent works on.',
   'retry.enabled': 'Tries again when a model or the network fails for a moment.',
   'retry.maxRetries': 'From 0 to 10.',
-  'retry.baseDelayMs': 'The wait before the first try. It grows with each one.',
-  'retry.maxAgentDelayMs': 'The longest an agent waits before it gives up.',
+  'retry.baseDelayMs': 'The wait before the first try. It doubles with each one.',
+  'retry.maxAgentDelayMs': 'The longest wait between two tries.',
   toolExecution: 'Whether an agent may use several tools at once.',
   steeringMode: 'Messages sent while an agent works: all together, or one at each stop.',
   followUpMode: 'Messages waiting for it to finish: all together, or one after the other.',
@@ -82,7 +82,7 @@ function NumberField({ item, disabled, onSet }: { item: RuntimeSettingView; disa
     setError(await onSet(typed === '' ? null : Number(typed)));
   };
   return <form onSubmit={(event) => { event.preventDefault(); void save(); }} onBlur={() => void save()}>
-    <RowField className="w-44" label={item.label} placeholder="Runtime default" value={text} error={error} onChange={(next) => { setText(next); setError(null); }} />
+    <RowField className="w-44" label={item.label} placeholder={item.defaultJson === undefined ? 'Runtime default' : `${item.defaultJson} (default)`} value={text} error={error} onChange={(next) => { setText(next); setError(null); }} />
   </form>;
 }
 
