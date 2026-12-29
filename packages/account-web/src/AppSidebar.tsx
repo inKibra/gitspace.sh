@@ -683,18 +683,19 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     setOpenArchivedProjects(next);
   };
   const { active: starsEnabled, starredIds, starredOrder, toggleStar } = usePersonalStars();
-  const { state: recentState, setLimit: setRecentLimit } = useRecentSessions();
+  const { state: recentState, setLimit: setRecentLimit, showing } = useRecentSessions();
   const everyItem = active.flatMap((project) => project.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, project.graph, viewer, starredIds)));
   const everyById = new Map(everyItem.map((item) => [item.id, item]));
-  const openIds = new Set(everyById.keys());
   const starredItems = starredOrder
     .map((id) => everyById.get(id))
     .filter((item): item is RowItem => item !== undefined);
-  const recentItems = visibleRecentSessions(recentState, starredIds, openIds)
-    .map((entry) => ({ entry, item: everyById.get(entry.workspaceId) }))
-    .filter((pair): pair is { entry: typeof pair.entry; item: RowItem } => pair.item !== undefined);
   const pickedIds = picked.filter((id) => active.some((project) => project.id === id));
   const scoped = active.filter((project) => !pickedIds.length || pickedIds.includes(project.id));
+  // Recent is of the projects one selected, as the list under it is.
+  const scopedIds = new Set(everyItem.flatMap(({ id, workspace }) => scoped.some((project) => project.id === workspace.projectId) ? [id] : []));
+  const recentEntries = visibleRecentSessions(recentState, starredIds, scopedIds);
+  const recentItems = recentEntries.flatMap(({ workspaceId }) => everyById.get(workspaceId) ?? []);
+  useEffect(() => { showing({ shown: recentEntries.map(({ key }) => key), lists: (workspaceId) => scopedIds.has(workspaceId) && !starredIds.has(workspaceId) }); });
   const everyWork = workOf(active.map((project) => ({ name: project.name, items: everyItem.filter((item) => item.workspace.projectId === project.id), pullRequests: project.graph?.pullRequests ?? {} })), waits, viewer?.nameOf ?? null, now);
   const workById = new Map(everyWork.map((work) => [work.item.id, work]));
   const works = everyWork.filter(({ item }) => scoped.some((project) => project.id === item.workspace.projectId));
@@ -996,7 +997,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     {recentItems.length ? <section aria-label="Recent"><div className="flex items-center justify-between px-2 pb-0.5 pt-1"><h3 className="text-[12px] font-semibold text-muted-foreground">Recent</h3>
       <select aria-label="Recent sessions limit" value={recentState.limit} onChange={(event) => { const next = RECENT_LIMIT_OPTIONS.find((count) => count === Number(event.target.value)); if (next) setRecentLimit(next); }} className="h-5 rounded bg-transparent px-1 text-[11px] text-muted-foreground hover:bg-hover hover:text-foreground focus:outline-none">
         {RECENT_LIMIT_OPTIONS.map((count) => <option key={count} value={count}>Last {count}</option>)}
-      </select></div><ul>{recentItems.flatMap(({ item }) => { const work = workById.get(item.id); return work ? [row(work, { shortcut: 'recent' })] : []; })}</ul></section> : null}
+      </select></div><ul>{recentItems.flatMap((item) => { const work = workById.get(item.id); return work ? [row(work, { shortcut: 'recent' })] : []; })}</ul></section> : null}
   </div> : null;
   const openWork = ({ item }: Work): void => { if (item.id === item.workspace.projectId) onSelectProject?.(item.id); else onSelectWorkspace(item.workspace); };
   // While a menu's choice is made, the list is that project's rows, all of them, no stack folded. A dragged row keeps the
