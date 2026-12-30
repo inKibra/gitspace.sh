@@ -56,7 +56,7 @@ import { z } from 'zod';
 import { WorkspaceJournalLinesSchema, type WorkspaceJournalLine } from '@gitspace/protocol-runtime';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import type { MovePolicy } from './object-move.js';
-import { acrossRelease } from './release-worker.js';
+import { acrossRelease, pause } from './release-worker.js';
 import { ReviewSummarySchema, type ReviewSummary } from './workspace-review.js';
 import type { WorkspaceServiceUrl } from './workspace-service-urls.js';
 import { EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentImportSchema, EnvironmentImportStateSchema, EnvironmentRevisionSchema, EnvironmentSnapshotSchema, changedSections, proposalStale, rebase, snapshotError, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot, type EnvironmentVariants } from '@gitspace/protocol/environment-revisions';
@@ -1325,7 +1325,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       console.error(JSON.stringify({ event: 'review_hand_failed', workspaceId, message: error instanceof Error ? error.message : String(error) }));
     });
     this.ctx.waitUntil(noted);
-    await Promise.race([noted, scheduler.wait(HAND_NOTED_MS)]);
+    await Promise.race([noted, pause(HAND_NOTED_MS)]);
   }
 
   /** Who asks for a handle, who is asked, or what somebody put off changed: every page reads its own (`workspaceWaits`). */

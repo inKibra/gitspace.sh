@@ -23,7 +23,7 @@ import { refreshCloudEnvironment } from './cloud-environment.js';
 import { askMachineProfileDecisions, lifecycleRetired, machineProfileClaimFacts, projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
 import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readSavedPeek, readSavedTranscriptContent, readSavedTranscriptPage, readSavedTranscriptResponse, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, SaveTimes, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type SaveClock, type SavedPeek, type SaveTime, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers, type DeliveredAnswer } from './project-answers.js';
-import { acrossRelease } from './release-worker.js';
+import { acrossRelease, pause } from './release-worker.js';
 import { retireWorkspaceMailbox } from './account-mail-rpc.js';
 import { attachmentOutOfStep, questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type RuntimeTurnStarter, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { approvedBrowserSites, browserOriginHash, browserOriginMatches, SCRIPTS_UNAPPROVED } from '@gitspace/protocol-environment';
@@ -1093,7 +1093,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       console.warn(JSON.stringify({ event: 'archive_services_unread', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));
       return null;
     });
-    const result = await Promise.race([listed, scheduler.wait(RUNNING_SERVICES_MS).then(() => null)]);
+    const result = await Promise.race([listed, pause(RUNNING_SERVICES_MS).then(() => null)]);
     if (result?.op !== 'list') return [];
     return result.machines.flatMap(({ machineId, services }) => services.filter(({ source, state }) => source === 'declared' && (state === 'running' || state === 'ready' || state === 'starting' || state === 'restarting')).map(({ name }) => ({ machineId, name })));
   }

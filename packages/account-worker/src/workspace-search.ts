@@ -11,7 +11,7 @@ import { accountObject } from './account-objects.js';
 import { isEventText } from './last-words.js';
 import type { ProjectViewer } from './project-authority.js';
 import type { SubjectLink } from './project-automations.js';
-import { acrossRelease } from './release-worker.js';
+import { acrossRelease, pause } from './release-worker.js';
 import { spaceContext } from './space-context-move.js';
 
 /** Characters kept of a goal and of a first message, and changed files kept of a workspace. */
@@ -90,7 +90,7 @@ export class WorkspaceWordsKept {
       this.#work = Promise.all([this.#work, ...readers]);
       this.ctx.waitUntil(this.#work);
     }
-    if (workspaces.some(({ id }) => this.#reading.has(id))) await Promise.race([this.#work, scheduler.wait(READ_WAIT_MS)]);
+    if (workspaces.some(({ id }) => this.#reading.has(id))) await Promise.race([this.#work, pause(READ_WAIT_MS)]);
     const shown = new Set(workspaces.map(({ id }) => id));
     return Object.fromEntries(this.#sql.exec<{ id: string; words: string }>('SELECT workspace_id AS id,words_json AS words FROM workspace_words WHERE words_json IS NOT NULL').toArray()
       .filter(({ id }) => shown.has(id)).map(({ id, words }) => [id, WordsSchema.parse(JSON.parse(words))]));

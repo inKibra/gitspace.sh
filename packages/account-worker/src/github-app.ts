@@ -33,7 +33,7 @@ import { AUTOMATION_DEFAULTS_REVISION } from './project-automations.js';
 import { queueAutoBaseUpdate, queueBaseRewriteCheck } from './cloud-workspace-lifecycle.js';
 import { CLOUD_READ_REMOTE } from './origin-access.js';
 import { projectBranches } from './project-remote.js';
-import { acrossRelease } from './release-worker.js';
+import { acrossRelease, pause } from './release-worker.js';
 import { slackNotifyThreadMilestoneBestEffort, slackPostBestEffort } from './slack-app.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
@@ -1160,7 +1160,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const read = () => githubRequest(`${at}/pulls/${number}`, { token, schema: PullRequestReadSchema });
     let pull = await read();
     if (pull.state === 'open' && pull.mergeable === null) {
-      await scheduler.wait(MERGEABLE_WAIT_MS);
+      await pause(MERGEABLE_WAIT_MS);
       pull = await read();
     }
     const [runs, statuses, review] = await Promise.all([
