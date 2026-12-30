@@ -80,8 +80,8 @@ function SlackLinkConfirm({ offer, token, onLinked, onClose }: { offer: SlackLin
     <p className="text-body text-foreground" data-slack-link-consequence="">{slackLinkConsequence(offer)}</p>
     <Facts title="Linking" items={[
       'Mentioning or messaging @GitSpace in Slack as that user answers with your Inbox and the projects and workspaces you see',
-      'In a channel, only that Slack user sees the answers until they share one',
-      '@GitSpace changes something only when that Slack user presses Do it on a change it suggests, with your passkey when the change needs one',
+      'In a channel everyone reads the answer; what is private goes to that Slack user alone',
+      '@GitSpace makes the changes that Slack user asks for as you, also when an app posts as them, and asks for your passkey when a change needs one',
       'Unlink it here at any time',
     ]} />
     {change.error ? <FlowError>{change.error}</FlowError> : null}

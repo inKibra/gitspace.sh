@@ -16,7 +16,6 @@ export interface ChatClient {
   find(query: string): Promise<readonly WorkspaceFound[]>;
   ask(input: { id: string; question: string; place: ChatPlace | null }): Promise<ChatEntry>;
   follow(id: string, signal: AbortSignal): AsyncIterable<ChatEvent>;
-  press(id: string, nonce: string): Promise<ChatEntry>;
   delete(id: string): Promise<void>;
   clear(): Promise<void>;
 }
@@ -38,7 +37,6 @@ export const chatClient: ChatClient = {
       yield event.value;
     }
   },
-  press: (id, nonce) => answered('Make the change', rpcClient.assistant.chat.do({ id, nonce })),
   async delete(id) { await answered('Delete it', rpcClient.assistant.chat.delete({ id })); },
   async clear() { await answered('Delete your chat', rpcClient.assistant.chat.clear({})); },
 };
@@ -71,7 +69,6 @@ export interface CommandChatState {
   more(which: 'older' | 'newer'): Promise<void>;
   /** Asks; false when nothing was asked, so the words stay in the field. */
   ask(question: string, place: ChatPlace | null): Promise<boolean>;
-  press(id: string, nonce: string): Promise<void>;
   remove(id: string): Promise<void>;
   clear(): Promise<void>;
 }
@@ -177,11 +174,6 @@ export function useCommandChat(client: ChatClient): CommandChatState {
     } finally { setAsking(false); }
   }, [client, follow, open]);
 
-  const press = useCallback(async (id: string, nonce: string) => {
-    try { put(await client.press(id, nonce)); setError(null); }
-    catch (cause) { setError(says(cause)); }
-  }, [client, put]);
-
   const remove = useCallback(async (id: string) => {
     try {
       await client.delete(id);
@@ -203,6 +195,6 @@ export function useCommandChat(client: ChatClient): CommandChatState {
   }, [client]);
 
   const busy = asking || page?.entries.some((entry) => entry.state === 'answering') === true;
-  return useMemo(() => ({ entries: page?.entries ?? null, older: page?.older ?? false, newer: page?.newer ?? false, loading, error, writing, busy, open, more, ask, press, remove, clear }),
-    [page, loading, error, writing, busy, open, more, ask, press, remove, clear]);
+  return useMemo(() => ({ entries: page?.entries ?? null, older: page?.older ?? false, newer: page?.newer ?? false, loading, error, writing, busy, open, more, ask, remove, clear }),
+    [page, loading, error, writing, busy, open, more, ask, remove, clear]);
 }

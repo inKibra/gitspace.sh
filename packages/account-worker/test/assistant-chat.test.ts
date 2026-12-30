@@ -1,6 +1,6 @@
 // A person's own chat with GitSpace (`assistant.chat.*`, src/assistant-chat.ts), through signed `/rpc` calls of their
 // browser: question and answer stay until they delete them, for them alone; what is deleted is gone from what the model is
-// given; a workspace they lost is no link any more; and nothing is changed until they press a suggestion.
+// given; a workspace they lost is no link any more; and a change they ask for is made at once, as them.
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { signRpcRequest } from '@gitspace/protocol';
 import { parse, stringify } from 'devalue';
@@ -11,10 +11,10 @@ import { z } from 'zod';
 import '../src/assistant.js';
 import '../src/assistant-agent.js';
 import type { ChatEntry, ChatEvent, ChatHit, ChatPage, ChatPlace } from '@gitspace/protocol/assistant-chat';
-import { AssistantThreadDO, ASSISTANT_SUGGESTION_TTL_MS } from '../src/assistant-thread.js';
+import { AssistantThreadDO } from '../src/assistant-thread.js';
 import { CHAT_BYTES_KEPT, withoutLostLinks } from '../src/assistant-chat.js';
 import { browser } from './fixtures/passkeys.js';
-import { rpc, client, project, teamModel, toolResults, type AgentReply, type TestClient } from './assistant-fixtures.js';
+import { rpc, client, project, teamModel, toolResults, workspace, type AgentReply, type TestClient } from './assistant-fixtures.js';
 import { actAs } from './principals.js';
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -72,14 +72,6 @@ function held() {
   };
 }
 
-/** A workspace of `projectId` named `name`. */
-async function workspace(projectId: string, name: string): Promise<string> {
-  const id = `w-${name}-${crypto.randomUUID()}`;
-  await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).putWorkspace({ id, projectId, kind: 'worktree', name, branch: name, phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
-  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putWorkspaceLocation(id, projectId);
-  await vi.waitFor(async () => expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).viewerDirectory({ principalId: env.ACCOUNT_ID, accountRole: 'owner' })).directory.workspaces.map((entry) => entry.id)).toContain(id));
-  return id;
-}
 const address = (projectId: string, workspaceId: string) => `${env.ACCOUNT_URL}/?project=${projectId}&workspace=${workspaceId}`;
 const chatOf = (principalId: string) => env.ASSISTANT_THREADS.getByName(`${env.ACCOUNT_ID}:assistant-chat:${principalId}`);
 
@@ -198,27 +190,43 @@ describe('a person’s own chat with GitSpace', () => {
     });
   });
 
-  it('makes a suggested change only when it is pressed, once, within 15 minutes, as the person', async () => {
-    const maya = await person();
-    const { projectId } = await project(maya.principalId);
-    const oven = await workspace(projectId, 'oven');
-    const rename = (name: string) => ({ calls: [{ name: 'suggest_change', arguments: { tool: 'gitspace_workspace_rename', arguments: { workspaceId: oven, name }, why: 'It says what it is.' } }] });
-    await teamModel('other', [() => rename('deck-oven'), says('I suggested a name.'), () => rename('stone-oven'), says('Another.')]);
-    const named = async () => (await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getWorkspace(oven))?.name;
-    const asked = await ask(maya, 'Give the oven a better name', { projectId, workspaceId: oven });
-    const [suggestion] = asked.suggestions;
-    expect(suggestion).toMatchObject({ state: 'open', why: 'It says what it is.' });
-    expect(await named()).toBe('oven');
-    const press = { id: asked.id, nonce: suggestion?.nonce };
-    expect((await call(maya, 'do', press, Entry)).suggestions).toMatchObject([{ state: 'done', reason: null }]);
-    expect(await named()).toBe('deck-oven');
-    expect(JSON.stringify((await rpc(maya, 'assistant.chat.do', press)).body)).toContain('expired or was already used');
+  it('makes a change that was asked for at once, as the person: done, waiting for their passkey, or not made and why', async () => {
+    const [maya, theo] = [await person(), await person()];
+    const mine = await project(maya.principalId), theirs = await project(theo.principalId);
+    const oven = await workspace(mine.projectId, 'oven'), till = await workspace(theirs.projectId, 'till');
+    const change = (tool: string, args: Record<string, unknown>) => (): AgentReply => ({ calls: [{ name: 'make_change', arguments: { tool, arguments: args, why: 'You asked for it.' } }] });
+    const model = await teamModel('other', [
+      change('gitspace_workspace_rename', { workspaceId: oven, name: 'deck-oven' }), says('It is called deck-oven now.'),
+      change('gitspace_project_archive', { projectId: mine.projectId, expectedRevision: mine.revision }), says('It waits for you.'),
+      change('gitspace_workspace_rename', { workspaceId: till, name: 'deck-till' }), says('You cannot rename that one.'),
+    ]);
+    const nameOf = async (projectId: string, id: string) => (await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getWorkspace(id))?.name;
+    const renamed = await ask(maya, 'Call the oven deck-oven');
+    expect(renamed.changes).toMatchObject([{ state: 'done', why: 'You asked for it.', reason: null, confirmUrl: null }]);
+    expect(await nameOf(mine.projectId, oven)).toBe('deck-oven');
 
-    const later = await ask(maya, 'And another?', { projectId, workspaceId: oven });
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ASSISTANT_SUGGESTION_TTL_MS + 1_000 });
-    expect((await read(maya)).entries.at(-1)?.suggestions).toMatchObject([{ state: 'expired' }]);
-    await runInDurableObject(chatOf(maya.principalId), (instance) => { expect(() => instance.chatTake(maya.principalId, later.id, later.suggestions[0]?.nonce ?? '')).toThrow('expired'); });
-    expect(await named()).toBe('deck-oven');
+    const archived = await ask(maya, 'Archive the project');
+    expect(archived.changes).toMatchObject([{ state: 'confirm', title: `Archive project ${mine.name}`, confirmUrl: expect.stringContaining(env.ACCOUNT_URL) }]);
+    expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === mine.projectId)).toMatchObject({ lifecycle: 'active' });
+    // The next question tells the agent what came of the ones before.
+    expect(model.agent[2]).toContain('You made the change');
+
+    const refused = await ask(maya, 'Call the till deck-till');
+    expect(refused.changes).toMatchObject([{ state: 'failed', reason: expect.stringMatching(/\w/u) }]);
+    expect(await nameOf(theirs.projectId, till)).toBe('till');
+  });
+
+  it('shows a change GitSpace restarted during as not known, and one an older release only suggested as not made', async () => {
+    const maya = await person();
+    await teamModel('other', [says('Fine.')]);
+    const { id } = await ask(maya, 'All well?');
+    await runInDurableObject(chatOf(maya.principalId), (_instance, state) => {
+      const row = state.storage.sql.exec<{ body: ArrayBuffer }>('SELECT body FROM assistant_chat_entries WHERE entry_id = ?', id).one();
+      const body = z.record(z.string(), z.unknown()).parse(JSON.parse(new TextDecoder().decode(row.body)));
+      const kept = (nonce: string, was: string) => ({ nonce, tool: 'workspace.rename', argsJson: '{}', title: 'Rename workspace', why: 'You asked.', expiresAt: 0, state: was, reason: null, confirmUrl: null, workspace: null });
+      state.storage.sql.exec('UPDATE assistant_chat_entries SET body = ? WHERE entry_id = ?', new TextEncoder().encode(JSON.stringify({ ...body, suggestions: [kept('n1', 'pressed'), kept('n2', 'open')] })), id);
+    });
+    expect((await read(maya)).entries.at(-1)?.changes.map((change) => change.state)).toEqual(['making', 'expired']);
   });
 
   it('remembers the workspace started from an answer', async () => {

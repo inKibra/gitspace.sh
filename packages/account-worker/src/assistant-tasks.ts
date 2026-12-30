@@ -1,29 +1,28 @@
-// Tasks from the GitSpace assistant (map §4e, A9, Q13, Q14): a prompt to a workspace the asker confirmed with Do it
-// runs as an ordinary run of that workspace's main conversation, under the request id `assistant:<threadId>:<nonce>`.
-// The workspace watches its turn (`automation-turns.ts`) and reports its start and its end, or its stop to ask a
-// person, to the thread's object (`AssistantThreadDO.runTurnChanged`); nothing polls. The thread posts "started" once
-// and the outcome once: in a DM a message that the outcome then replaces, elsewhere a message only the asker sees, with
-// Share. A run that waits on a person gets the link where they answer (the secure-input page for a secret, else the
-// question's card in the workspace); Slack never asks for a value. Over MCP a suggested prompt carries the same request
-// id, so the client's own call is an MCP Task following that run.
+// Tasks from the GitSpace assistant (map §4e, A9, Q13, Q14): a prompt it sent a workspace for the asker runs as an
+// ordinary run of that workspace's main conversation, under the request id `assistant:<threadId>:<nonce>`. The workspace
+// watches its turn (`automation-turns.ts`) and reports its end, or its stop to ask a person, to the thread's object
+// (`AssistantThreadDO.runTurnChanged`); nothing polls. The answer said that it was sent (`slack-answers.ts`); the thread
+// posts how it ended, once: in a DM a message, elsewhere one only the asker sees, with Share. A run that waits on a person
+// gets the link where they answer (the secure-input page for a secret, else the question's card in the workspace); Slack
+// never asks for a value. Over MCP a suggested prompt carries the same request id, so the client's own call is an MCP Task
+// following that run.
 import { parse } from 'devalue';
 import { z } from 'zod';
 import { RuntimeRunSchema, type RuntimeRun } from '@gitspace/protocol-runtime/session-controls';
 import { runWait } from '@gitspace/protocol-runtime/run-wait';
 import { accountObject } from './account-objects.js';
-import { runAssistantCalls, type AssistantActor, type AssistantCall } from './assistant-caller.js';
-import { assistantThread, assistantThreadId, type AssistantTaskActor, type AssistantThreadKey } from './assistant-thread.js';
+import { runAssistantCalls, type AssistantCall } from './assistant-caller.js';
+import type { AssistantTaskActor } from './assistant-thread.js';
 import { ASSISTANT_REQUEST_PREFIX } from './automation-turns.js';
 import { escaped } from './slack-app.js';
 import { slackAnswerBlocks } from './slack-actions.js';
 
-/** A prompt the asker sent to a workspace from a suggestion. */
+/** A prompt the assistant sent a workspace for the asker. */
 export interface AssistantTask { requestId: string; projectId: string; workspaceId: string }
 /** Where a task posts: the asker's Slack thread. */
 export interface AssistantTaskPlace { teamId: string; channelId: string; threadTs: string; principalId: string; slackUserId: string }
-export type AssistantTaskUpdate =
-  | { stage: 'started' }
-  | { stage: 'ended'; outcome: 'finished' | 'failed' | 'withdrawn' | 'asked'; run: RuntimeRun | null };
+/** How a task's turn ended, and its run where it can be read. */
+export interface AssistantTaskEnd { outcome: 'finished' | 'failed' | 'withdrawn' | 'asked'; run: RuntimeRun | null }
 
 /** Characters of the agent's reply an outcome quotes. */
 const REPLY_CHARACTERS = 1_500;
@@ -34,7 +33,7 @@ const mainConversation = { projectId: z.string(), workspaceId: z.string(), conve
 const SessionPromptSchema = z.looseObject({ ...mainConversation, command: z.looseObject({ type: z.literal('prompt'), requestId: z.string().optional() }) });
 const SubmitPromptSchema = z.looseObject({ ...mainConversation, requestId: z.string().optional() });
 
-/** `call` when it prompts a workspace's main conversation (no `conversationId`; `suggest_change` refuses any other), the
+/** `call` when it prompts a workspace's main conversation (no `conversationId`; the assistant's tools refuse any other), the
  * one whose turns are reported: where it goes, and the same call under another request id. Null for any other call. */
 export function assistantPrompt(call: AssistantCall): { projectId: string; workspaceId: string; requestId: string | undefined; as(requestId: string): AssistantCall } | null {
   if (call.path === 'runtime.session') {
@@ -47,26 +46,9 @@ export function assistantPrompt(call: AssistantCall): { projectId: string; works
 
 const AnsweredSchema = z.object({ status: z.literal('ok'), value: z.object({ run: RuntimeRunSchema }) });
 
-/** The request id of suggestion `nonce`'s prompt in the thread `threadId`. */
+/** The request id of the prompt that change `nonce` of the thread `threadId` sends. */
 export function assistantTaskRequestId(threadId: string, nonce: string): string {
   return `${ASSISTANT_REQUEST_PREFIX}${threadId}:${nonce}`;
-}
-
-/** Suggestion `nonce`'s call as Do it makes it: a prompt to the main conversation (`assistantPrompt`) gets the task's
- * request id, so its workspace watches its turn; any other call is returned as it is, and posts no "Started". */
-export async function assistantTaskCall(key: AssistantThreadKey, nonce: string, call: AssistantCall): Promise<AssistantCall> {
-  const prompt = assistantPrompt(call);
-  return prompt === null ? call : prompt.as(assistantTaskRequestId(await assistantThreadId(key), nonce));
-}
-
-/** After `call` (from `assistantTaskCall`) was answered: a task prompt is kept by the asker's Slack thread, which posts
- * that it started. Any other call, or a thread that is not in Slack, posts nothing. */
-export async function assistantTaskStarted(env: Env, input: { key: AssistantThreadKey; actor: AssistantActor; call: AssistantCall }): Promise<void> {
-  const { key, actor, call } = input;
-  const prompt = assistantPrompt(call);
-  if (!prompt?.requestId?.startsWith(ASSISTANT_REQUEST_PREFIX) || key.surface !== 'slack' || actor.surface !== 'slack') return;
-  const task: AssistantTask = { requestId: prompt.requestId, projectId: prompt.projectId, workspaceId: prompt.workspaceId };
-  await (await assistantThread(env, key)).taskStarted(key.principalId, actor, task);
 }
 
 /** `task`'s run as `actor` reads it (`runtime.session` command `run`); null when it cannot be read. */
@@ -77,19 +59,17 @@ export async function readAssistantTaskRun(env: Env, actor: AssistantTaskActor, 
   return answered.success && answered.data.value.run.state !== 'missing' ? answered.data.value.run : null;
 }
 
-/** The workspace's page, opening question `question` when given. */
-function workspacePage(env: Env, task: AssistantTask, question?: string): string {
+/** The page of a task's workspace, opening question `question` when given. */
+export function workspacePage(env: Env, task: Pick<AssistantTask, 'projectId' | 'workspaceId'>, question?: string): string {
   const page = new URL('/', env.ACCOUNT_URL);
   page.search = new URLSearchParams({ project: task.projectId, workspace: task.workspaceId, ...(question === undefined ? {} : { question }) }).toString();
   return page.href;
 }
 
-/** What the thread is told of `task`, in Slack mrkdwn. */
-export function assistantTaskText(env: Env, task: AssistantTask, update: AssistantTaskUpdate): string {
+/** How `task` ended, in Slack mrkdwn. */
+export function assistantTaskText(env: Env, task: AssistantTask, { outcome, run }: AssistantTaskEnd): string {
   const open = `<${workspacePage(env, task)}|Open the workspace>`;
-  if (update.stage === 'started') return `Started: the workspace's agent is working on it. ${open}. I post here when its turn ends or it stops to ask.`;
-  const { run } = update;
-  switch (update.outcome) {
+  switch (outcome) {
     case 'finished': {
       const reply = run?.text?.trim();
       if (!reply) return `The agent finished. ${open} to read its reply.`;
@@ -107,22 +87,16 @@ export function assistantTaskText(env: Env, task: AssistantTask, update: Assista
   }
 }
 
-/** Posts `update` to the asker's thread and returns the message's ts when it can be updated (a DM's). In a DM the
- * start is a normal message (`slackTs` none yet), as the DM's answers are, and the end replaces it; elsewhere each is a
- * message only the asker sees in the Slack thread, kept as an answer (`answer`) so they can share it. */
-export async function postAssistantTask(env: Env, place: AssistantTaskPlace, task: AssistantTask, update: AssistantTaskUpdate, slackTs: string | null, answer: (text: string) => Promise<string>): Promise<string | null> {
+/** Tells the asker's thread how `task` ended: in a DM in a normal message, as the DM's answers are; elsewhere in one only
+ * the asker sees in the Slack thread, kept as an answer (`answer`) so they can share it. */
+export async function postAssistantTask(env: Env, place: AssistantTaskPlace, task: AssistantTask, end: AssistantTaskEnd, answer: (text: string) => Promise<string>): Promise<void> {
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
-  const text = assistantTaskText(env, task, update);
+  const text = assistantTaskText(env, task, end);
   // Slack's direct-message channel ids start with D.
   if (place.channelId.startsWith('D')) {
-    if (slackTs !== null) {
-      await vault.slackUpdate({ channel: place.channelId, ts: slackTs, text });
-      return slackTs;
-    }
-    return (await vault.slackSay({ channel: place.channelId, threadTs: null, text, blocks: null })).ts;
+    await vault.slackSay({ channel: place.channelId, threadTs: null, text, blocks: null });
+    return;
   }
-  const answerId = await answer(text);
-  const blocks = await slackAnswerBlocks(env, { ...place, text, answerId, suggestions: [], share: true });
+  const blocks = slackAnswerBlocks({ threadTs: place.threadTs, text, answerId: await answer(text), share: true });
   await vault.slackReply({ channel: place.channelId, user: place.slackUserId, threadTs: place.threadTs, text, blocks });
-  return null;
 }

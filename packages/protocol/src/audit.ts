@@ -505,9 +505,8 @@ export const PROCEDURE_AUDIT = {
   // A person's own chat is theirs alone, so nothing says when they asked or deleted.
   'assistant.chat.read': null,
   'assistant.chat.search': null,
-  'assistant.chat.ask': unrecorded('The asker’s own chat; its tools only read'),
+  'assistant.chat.ask': unrecorded('The asker’s own chat; a change its answer makes is recorded as its own call'),
   'assistant.chat.follow': null,
-  'assistant.chat.do': unrecorded('The change it makes is recorded as its own call'),
   'assistant.chat.started': unrecorded('A note in the asker’s own chat; workspace.create is recorded'),
   'assistant.chat.delete': unrecorded('The asker’s own chat'),
   'assistant.chat.clear': unrecorded('The asker’s own chat'),

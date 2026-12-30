@@ -19,7 +19,7 @@ import type { AssistantActor } from './assistant-caller.js';
 import { FixedAnswer, MARKDOWN_FORMAT, SLACK_FORMAT, type AnswerFormat, type Waiting } from './assistant-fixed.js';
 import { defaultSubject, exactSubject, offered, subjectProject, type AssistantSubject, type SubjectContext } from './assistant-subject.js';
 import { assistantThread, type AssistantThreadKey } from './assistant-thread.js';
-import type { AssistantAgentRequest, AssistantAgentResult, AssistantSuggested } from './assistant-agent.js';
+import type { AssistantAgentRequest, AssistantAgentResult, AssistantMade, AssistantSuggested } from './assistant-agent.js';
 import { profileDecider, type DigestDecide } from './chatter-digest.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
@@ -62,10 +62,10 @@ export interface AssistantQuestion {
   /** Optional progressive status callback fired before a slower LLM agent run when quick subject status is already known. */
   onProgress?: (statusText: string) => Promise<void>;
 }
-/** The answer as the surface shows it, what the thread is now about and its name, the changes the agent suggested, and
- * the id the thread keeps the answer under (Share posts it). `privateText`, when set on a public channel mention, is
- * sent ephemerally to the asker first before `text` is posted publicly in the thread. */
-export interface AssistantReply { text: string; privateText?: string | null; subject: AssistantSubject | null; subjectName: string | null; suggestions: AssistantSuggested[]; answerId: string }
+/** The answer as the surface shows it, what the thread is now about and its name, the changes the agent suggested (MCP)
+ * or made (elsewhere), and the id the thread keeps the answer under (Share posts it). `privateText`, when set on a public
+ * channel mention, is sent ephemerally to the asker first before `text` is posted publicly in the thread. */
+export interface AssistantReply { text: string; privateText?: string | null; subject: AssistantSubject | null; subjectName: string | null; suggestions: AssistantSuggested[]; changes: AssistantMade[]; answerId: string }
 /** What the asker sees, read once per question: their live projects and workspaces, status rows, the open items
  * addressed to them and their Needs-you rows. */
 interface Records {
@@ -101,9 +101,9 @@ export async function answerQuestion(env: Env, asked: Omit<AssistantQuestion, 'k
   const classified = await classify(env, records, viewer, format, asked.question.slice(0, QUESTION_CHARACTERS), { thread: talk.subject, channelProject: asked.channelProject, publicChannel: asked.publicChannel === true, agent: asked.agent });
   let reply: Omit<AssistantReply, 'answerId' | 'subjectName'> & { failed: boolean };
   if (classified.kind === 'fixed') {
-    reply = { text: classified.text, ...(classified.privateText ? { privateText: classified.privateText } : {}), subject: classified.subject, suggestions: [], failed: false };
+    reply = { text: classified.text, ...(classified.privateText ? { privateText: classified.privateText } : {}), subject: classified.subject, suggestions: [], changes: [], failed: false };
   } else if (!asked.agent) {
-    reply = { text: `I answer questions about what is waiting on you and the projects and workspaces you can see in GitSpace; I change nothing. Open ${format.link(env.ACCOUNT_URL, 'GitSpace')} for anything else.`, subject: classified.subject, suggestions: [], failed: false };
+    reply = { text: `I answer questions about what is waiting on you and the projects and workspaces you can see in GitSpace; I change nothing. Open ${format.link(env.ACCOUNT_URL, 'GitSpace')} for anything else.`, subject: classified.subject, suggestions: [], changes: [], failed: false };
   } else {
     if (classified.fastStatus && asked.onProgress) {
       await asked.onProgress(classified.fastStatus).catch(() => undefined);
@@ -115,7 +115,7 @@ export async function answerQuestion(env: Env, asked: Omit<AssistantQuestion, 'k
       text: ran.status === 'answered' ? ran.text
         : ran.status === 'no-model' ? `The assistant needs a model provider to answer this: the inference profile it uses has no model available. An Owner or Admin connects a provider in ${format.link(inferenceProvidersUrl(env), 'Settings › Inference')}.`
         : `I could not finish: ${ran.reason}.`,
-      subject: classified.subject, suggestions: ran.suggestions, failed: ran.status === 'failed',
+      subject: classified.subject, suggestions: ran.suggestions, changes: ran.changes, failed: ran.status === 'failed',
     };
   }
   const { subject } = reply;

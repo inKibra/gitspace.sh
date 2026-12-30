@@ -33,8 +33,6 @@ const SLACK_API = 'https://slack.com/api';
 const CALLBACK_PATH = '/slack/oauth/callback';
 const EVENTS_PATH = '/slack/events';
 export const INTERACTIVITY_PATH = '/slack/interactivity';
-/** Slack's limit on a button's value. */
-const ACTION_VALUE_CHARACTERS = 2_000;
 /** What the bot may do: post, see public and private channels to find one by name and whether it is a member, hear
  * when it is mentioned, read a mentioning person's name and email to know who is asking, (the assistant's scopes) read
  * the conversation it is asked in and see group DMs, and, with the Agents & AI Apps surface on, set an assistant
@@ -45,7 +43,7 @@ const botScopes = (assistantView: boolean): string[] => [
 /** The events Slack sends `/slack/events`: mentions, direct messages, group DMs, channel messages for opt-in
  * Chatter/Pulse channels, and, with Agents & AI Apps on, assistant thread events. */
 const botEvents = (assistantView: boolean): string[] => ['app_mention', ...SLACK_ASSISTANT_EVENTS, ...SLACK_CHANNEL_EVENTS, ...assistantView ? SLACK_ASSISTANT_VIEW_EVENTS : []];
-const ASSISTANT_DESCRIPTION = 'Answers with what you can see in GitSpace and suggests changes that only run when you confirm them.';
+const ASSISTANT_DESCRIPTION = 'Answers with what you can see in GitSpace, and makes the changes you ask for as you.';
 /** How long a delivery's event id and message are remembered, so a retry or the same message's second event is not
  * answered again. Slack retries within minutes. */
 const SEEN_TTL_MS = 60 * 60_000;
@@ -86,7 +84,7 @@ export const SLACK_TABLES = `
   );
   -- A link a reply offered a Slack user GitSpace did not know: one use, until expires_at.
   CREATE TABLE IF NOT EXISTS slack_link_offers (token TEXT PRIMARY KEY, team_id TEXT NOT NULL, slack_user_id TEXT NOT NULL, name TEXT NOT NULL, expires_at INTEGER NOT NULL);
-  -- A passkey confirmation a Do it click asked for (slack-actions.ts): the Slack thread its outcome is told in, to
+  -- A passkey confirmation somebody asked for in Slack (slack-answers.ts): the Slack thread its outcome is told in, to
   -- whom, and whether as a message only they see. Deleted once told, or after expires_at.
   CREATE TABLE IF NOT EXISTS slack_action_confirmations (
     confirmation_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, thread_ts TEXT NOT NULL, slack_user_id TEXT NOT NULL,
@@ -150,21 +148,9 @@ export function migrateSlackTables(sql: SqlStorage): void {
   }
 }
 
-/** `actionKey`: the key Do it buttons are signed with (`actionValue`), minted on first use; absent in older rows. */
+/** `actionKey` is in rows of releases until 2026-12, which signed buttons with it. */
 const SecretsSchema = z.object({ clientSecret: z.string(), signingSecret: z.string(), botToken: z.string().nullable(), actionKey: z.string().optional() }).strict();
 type SlackSecrets = z.infer<typeof SecretsSchema>;
-
-/** What a Do it button carries, signed with the app's action key: the Slack thread (team, channel, thread timestamp),
- * the asker (their principal and Slack user), the suggestion's nonce in that thread, and when it expires (ms). */
-export const SlackActionSchema = z.strictObject({
-  v: z.literal(1), team: z.string().min(1), channel: z.string().min(1), threadTs: z.string().min(1), asker: z.string().min(1),
-  user: z.string().min(1), nonce: z.string().min(1), exp: z.number().int(),
-});
-export type SlackAction = z.infer<typeof SlackActionSchema>;
-/** The signed text of an action: its fields in a fixed order. */
-const actionText = (action: SlackAction) => JSON.stringify([action.v, action.team, action.channel, action.threadTs, action.asker, action.user, action.nonce, action.exp]);
-/** The bytes base64 `text` encodes; throws on text that is not base64. */
-const base64Bytes = (text: string) => new Uint8Array(credentialProtocolBase64.decode(text));
 const AnswerSchema = z.object({ ok: z.boolean(), error: z.string().optional() });
 /** `oauth.v2.access`: the bot token, the app, the team, the scopes granted (comma-separated) and the bot's user. */
 const AccessSchema = z.object({
@@ -738,13 +724,6 @@ export class SlackApp {
     return { ts: posted.ts };
   }
 
-  /** Replaces the text of the bot's own message `ts` in `channel` (`chat.update`). */
-  async update(input: { channel: string; ts: string; text: string }): Promise<void> {
-    const token = await this.botToken();
-    if (token === null) throw new Error('Install the Slack app first');
-    await slackCall('chat.update', `Bearer ${token}`, { channel: input.channel, ts: input.ts, text: input.text }, AnswerSchema);
-  }
-
   /** One of Slack's `assistant.threads.*` calls on the assistant thread `threadTs` of the direct message `channel`:
    * `setStatus` (`status`; empty clears it), `setSuggestedPrompts` (`prompts`, as JSON) or `setTitle` (`title`). */
   async assistantThread(method: 'setStatus' | 'setSuggestedPrompts' | 'setTitle', input: { channel: string; threadTs: string; fields: Readonly<Record<string, string>> }): Promise<void> {
@@ -869,38 +848,6 @@ export class SlackApp {
     }));
   }
 
-  /** A Do it button's value for `action`: the action as base64 JSON, a dot, and its HMAC-SHA256 (base64) under the
-   * app's action key (minted and sealed on first use). Null when the app is not installed in `action.team` or the value would
-   * pass Slack's limit. */
-  async actionValue(action: SlackAction): Promise<string | null> {
-    const row = this.row();
-    if (!row?.team_id || row.team_id !== action.team) return null;
-    const key = await this.actionKey(row);
-    const body = credentialProtocolBase64.encode(new TextEncoder().encode(JSON.stringify(SlackActionSchema.parse(action))));
-    const mac = credentialProtocolBase64.encode(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(actionText(action)))));
-    const value = `${body}.${mac}`;
-    return value.length > ACTION_VALUE_CHARACTERS ? null : value;
-  }
-
-  /** The action a button's `value` carries when its MAC is the app's and it names the installed team; else null. Its
-   * expiry is the caller's to check. */
-  async verifyAction(value: string): Promise<SlackAction | null> {
-    const row = this.row();
-    const [body, mac, extra] = value.split('.');
-    if (!row?.team_id || body === undefined || mac === undefined || extra !== undefined) return null;
-    let action: SlackAction;
-    try {
-      const parsed = SlackActionSchema.safeParse(JSON.parse(new TextDecoder().decode(base64Bytes(body))));
-      if (!parsed.success) return null;
-      action = parsed.data;
-    } catch { return null; }
-    if (action.team !== row.team_id) return null;
-    let macBytes: Uint8Array<ArrayBuffer>;
-    try { macBytes = base64Bytes(mac); } catch { return null; }
-    const signed = await crypto.subtle.verify('HMAC', await this.actionKey(row), macBytes, new TextEncoder().encode(actionText(action)));
-    return signed ? action : null;
-  }
-
   /** Posts `text` in `channel` under `threadTs` for everyone, as `slackUserId` shared it. */
   async share(input: { channel: string; threadTs: string; slackUserId: string; text: string }): Promise<void> {
     const token = await this.botToken();
@@ -909,22 +856,14 @@ export class SlackApp {
       { channel: input.channel, thread_ts: input.threadTs, text: `<@${input.slackUserId}> shared GitSpace's answer:\n${input.text}`, unfurl_links: 'false' }, AnswerSchema);
   }
 
-  /** Posts a public action confirmation in `channel` under `threadTs` so channel members see what GitSpace ran. */
-  async announce(input: { channel: string; threadTs: string; text: string }): Promise<void> {
-    const token = await this.botToken();
-    if (token === null) return;
-    await slackCall('chat.postMessage', `Bearer ${token}`,
-      { channel: input.channel, thread_ts: input.threadTs, text: input.text, unfurl_links: 'false' }, AnswerSchema);
-  }
-
-  /** Keeps where a Do it click's confirmation `confirmationId` is told how it ended, until `expiresAt`. */
+  /** Keeps where confirmation `confirmationId` was asked for, to tell there how it ended, until `expiresAt`. */
   rememberConfirmation(input: { confirmationId: string; channel: string; threadTs: string; slackUserId: string; ephemeral: boolean; expiresAt: number }): void {
     this.vault.sql.exec('DELETE FROM slack_action_confirmations WHERE expires_at <= ?', Date.now());
     this.vault.sql.exec('INSERT OR REPLACE INTO slack_action_confirmations(confirmation_id, channel_id, thread_ts, slack_user_id, ephemeral, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
       input.confirmationId, input.channel, input.threadTs, input.slackUserId, input.ephemeral ? 1 : 0, input.expiresAt);
   }
 
-  /** Tells `slackUserId` `text` about confirmation `confirmationId`: in the Slack thread its Do it click came from, else
+  /** Tells `slackUserId` `text` about confirmation `confirmationId`: in the Slack thread they asked for it in, else
    * in their direct messages with the bot. */
   async confirmationSettled(confirmationId: string, slackUserId: string, text: string): Promise<void> {
     const place = this.vault.sql.exec<{ channel_id: string; thread_ts: string; slack_user_id: string; ephemeral: number }>(
@@ -1118,18 +1057,6 @@ export class SlackApp {
   teamId(): string | null {
     return this.row()?.team_id ?? null;
   }
-  private async actionKey(row: AppRow): Promise<CryptoKey> {
-    const secrets = await this.secrets(row);
-    let actionKey = secrets.actionKey;
-    if (actionKey === undefined) {
-      actionKey = credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32)));
-      const revision = row.revision + 1;
-      const sealed = await this.vault.seal(JSON.stringify({ ...secrets, actionKey } satisfies SlackSecrets), sealContext(revision));
-      this.vault.sql.exec('UPDATE slack_app SET sealed_json = ?, revision = ? WHERE id = 1 AND revision = ?', sealed, revision, row.revision);
-    }
-    return crypto.subtle.importKey('raw', base64Bytes(actionKey), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
-  }
-
   private row(): AppRow | undefined {
     return this.vault.sql.exec<AppRow>('SELECT * FROM slack_app WHERE id = 1').toArray()[0];
   }

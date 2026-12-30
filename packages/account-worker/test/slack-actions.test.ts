@@ -1,17 +1,14 @@
-// Clicks on GitSpace's Slack buttons (`slack-actions.ts`, A6): Do it runs the asker's own suggestion once, as them,
-// only from a Slack account they linked; a step-up change answers with its confirmation link and its outcome is told
-// in the Slack thread; Share to channel posts the asker's answer only on their click. Slack is faked at the fetch
-// boundary, and every secret-shaped value is made at run time.
+// Clicks on GitSpace's Slack buttons (`slack-actions.ts`, A6): Share to channel posts the asker's answer only on their
+// click, and the Do it buttons an older release left in Slack do nothing. How a change that took a passkey went is told in
+// the thread it was asked for in. Slack is faked at the fetch boundary, and every secret-shaped value is made at run time.
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { http, HttpResponse } from 'msw';
-import { parse } from 'devalue';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
 import { CONFIRM_API_PATH } from '@gitspace/protocol/confirmations';
 import { runAssistantCalls } from '../src/assistant-caller.js';
 import { assistantThread, type AssistantThreadKey } from '../src/assistant-thread.js';
-import { migrateSlackTables } from '../src/slack-app.js';
 import { browser, recoveryProof, type TestBrowser } from './fixtures/passkeys.js';
 import { network } from './network.js';
 import { actAs } from './principals.js';
@@ -30,7 +27,7 @@ interface SlackSeen {
    * clicked message (`response_url`). */
   posts: Array<{ channel: string; threadTs: string | null; text: string }>;
   ephemerals: Array<{ channel: string; user: string; threadTs: string | null; text: string }>;
-  responses: Array<{ replace_original: boolean; text: string; blocks?: unknown[] }>;
+  responses: Array<{ replace_original: boolean; text: string }>;
 }
 
 /** The app installed for a new team, with Slack's side recorded. */
@@ -60,7 +57,7 @@ async function installSlack(): Promise<SlackSeen> {
       return HttpResponse.json({ ok: true });
     }),
     http.post(RESPONSE_URL, async ({ request }) => {
-      seen.responses.push(z.object({ replace_original: z.boolean(), text: z.string(), blocks: z.array(z.unknown()).optional() }).parse(await request.json()));
+      seen.responses.push(z.object({ replace_original: z.boolean(), text: z.string() }).parse(await request.json()));
       return HttpResponse.json({ ok: true });
     }),
   );
@@ -71,17 +68,14 @@ async function installSlack(): Promise<SlackSeen> {
   return seen;
 }
 
-/** A person with `accountRole` and a browser, known to Slack by a link they confirmed (`link`) or by email (`email`). */
-async function person(teamId: string, accountRole: 'admin' | 'member', mapped: 'link' | 'email'): Promise<{ principalId: string; slackUserId: string; browser: TestBrowser }> {
-  const principalId = `p-${accountRole}-${crypto.randomUUID()}`;
+/** A Member with a browser and a Slack account they linked. */
+async function person(teamId: string): Promise<{ principalId: string; slackUserId: string; browser: TestBrowser }> {
+  const principalId = `p-member-${crypto.randomUUID()}`;
   const slackUserId = slackId('U');
   const device = await browser();
-  await actAs(device.deviceId, principalId, accountRole);
-  const email = `${principalId}@example.invalid`;
+  await actAs(device.deviceId, principalId, 'member');
   await runInDurableObject(vault(), (_instance, state) => {
-    state.storage.sql.exec('UPDATE principals SET email = ? WHERE principal_id = ?', email, principalId);
-    if (mapped === 'link') state.storage.sql.exec('INSERT INTO slack_links(slack_user_id, team_id, team_name, name, principal_id, linked_at) VALUES (?, ?, ?, ?, ?, ?)', slackUserId, teamId, 'Crumb & Co', principalId, principalId, Date.now());
-    else state.storage.sql.exec('INSERT INTO slack_users(slack_user_id, name, email, checked_at) VALUES (?, ?, ?, ?)', slackUserId, principalId, email, Date.now());
+    state.storage.sql.exec('INSERT INTO slack_links(slack_user_id, team_id, team_name, name, principal_id, linked_at) VALUES (?, ?, ?, ?, ?, ?)', slackUserId, teamId, 'Crumb & Co', principalId, principalId, Date.now());
   });
   return { principalId, slackUserId, browser: device };
 }
@@ -96,20 +90,6 @@ async function project(leadId: string): Promise<{ projectId: string; name: strin
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(active);
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId: leadId, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
   return { projectId, name, revision: active.revision };
-}
-
-/** The asker's thread in `channel`, opened, holding a suggestion of `tool` with `args`; returns the Do it value. */
-async function suggestion(seen: SlackSeen, asker: { principalId: string; slackUserId: string }, channel: string, tool: string, args: unknown, expiresIn = 15 * 60_000): Promise<{ key: AssistantThreadKey; value: string }> {
-  const key: AssistantThreadKey = { surface: 'slack', teamId: seen.teamId, channelId: channel, threadTs: THREAD_TS, principalId: asker.principalId };
-  const thread = await assistantThread(env, key);
-  await thread.open(key);
-  const kept = await thread.suggest(asker.principalId, { tool, args, title: `Make ${tool}` });
-  const value = await vault().slackActionValue({
-    teamId: seen.teamId, channelId: channel, threadTs: THREAD_TS, principalId: asker.principalId, slackUserId: asker.slackUserId,
-    nonce: kept.nonce, tool, argumentsJson: JSON.stringify(args), expiresAt: Date.now() + expiresIn,
-  });
-  if (value === null) throw new Error('The suggestion was not signed');
-  return { key, value };
 }
 
 /** A click on `actionId` with `value` by `user`, signed as Slack signs it with `secret` at `at` (seconds). */
@@ -130,13 +110,6 @@ async function answered(seen: SlackSeen, count: number): Promise<string> {
   return seen.responses[count - 1]?.text ?? '';
 }
 
-/** The names of the secrets project `projectId` asks for, as `reader` (one of its Leads) reads them. */
-async function asks(seen: SlackSeen, reader: { slackUserId: string }, projectId: string): Promise<string[]> {
-  const outcome = await runAssistantCalls(env, { surface: 'slack', teamId: seen.teamId, slackUserId: reader.slackUserId }, [{ path: 'secrets.asks.list', input: { projectId } }]);
-  if (outcome.status !== 'answered') throw new Error(JSON.stringify(outcome));
-  return z.object({ status: z.literal('ok'), value: z.array(z.object({ name: z.string() })) }).parse(parse(await outcome.response.text())).value.map((ask) => ask.name);
-}
-
 /** `POST /api/confirm` from the person's browser, confirming with a recovery-key step-up. */
 async function confirm(from: TestBrowser, id: string): Promise<number> {
   const bytes = encoder.encode(JSON.stringify({ op: 'confirm', id }));
@@ -148,28 +121,6 @@ async function confirm(from: TestBrowser, id: string): Promise<number> {
 }
 
 describe('Slack buttons (A6)', () => {
-  it('starts a vault holding only the pre-A6 Slack tables and secrets without an action key, then signs and records a confirmation’s thread', async () => {
-    await browser();
-    const seen = await installSlack();
-    const lead = await person(seen.teamId, 'member', 'link');
-    const channel = slackId('C');
-    // The install sealed secrets without an action key; drop the table A6 added, then start the vault's Slack tables.
-    const revisionBefore = await runInDurableObject(vault(), (_instance, state) => {
-      state.storage.sql.exec('DROP TABLE slack_action_confirmations');
-      migrateSlackTables(state.storage.sql);
-      return state.storage.sql.exec<{ revision: number }>('SELECT revision FROM slack_app').one().revision;
-    });
-    const { value } = await suggestion(seen, lead, channel, 'secrets.asks.set', { projectId: 'any', name: 'ANY', description: 'any' });
-    expect(await vault().slackVerifyAction(value)).toMatchObject({ team: seen.teamId, channel, asker: lead.principalId, user: lead.slackUserId });
-    const confirmationId = crypto.randomUUID();
-    await vault().slackRememberConfirmation({ confirmationId, channel, threadTs: THREAD_TS, slackUserId: lead.slackUserId, ephemeral: true, expiresAt: Date.now() + 60_000 });
-    await runInDurableObject(vault(), (_instance, state) => {
-      // Signing minted the key and resealed the secrets under the next revision.
-      expect(state.storage.sql.exec<{ revision: number }>('SELECT revision FROM slack_app').one().revision).toBe(revisionBefore + 1);
-      expect(state.storage.sql.exec('SELECT confirmation_id, channel_id, thread_ts FROM slack_action_confirmations').toArray()).toEqual([{ confirmation_id: confirmationId, channel_id: channel, thread_ts: THREAD_TS }]);
-    });
-  });
-
   it('lists the interactivity URL in the manifest', async () => {
     const state = await vault().slackState();
     const manifest = z.object({ settings: z.object({ interactivity: z.object({ is_enabled: z.boolean(), request_url: z.string() }) }) })
@@ -177,98 +128,50 @@ describe('Slack buttons (A6)', () => {
     expect(manifest.settings.interactivity).toEqual({ is_enabled: true, request_url: new URL('/slack/interactivity', env.ACCOUNT_URL).href });
   });
 
-  it('refuses a click with a bad signature or older than five minutes, and runs nothing', async () => {
+  it('refuses a click with a bad signature or older than five minutes, and shares nothing', async () => {
     await browser();
     const seen = await installSlack();
-    const lead = await person(seen.teamId, 'member', 'link');
-    const { projectId } = await project(lead.principalId);
-    const { value } = await suggestion(seen, lead, slackId('C'), 'secrets.asks.set', { projectId, name: 'FIGMA_TOKEN', description: 'Your Figma token' });
-    expect((await click(seen, lead.slackUserId, 'C0', 'gs.do', value, { secret: hex(crypto.getRandomValues(new Uint8Array(16))) })).status).toBe(401);
-    expect(await (await click(seen, lead.slackUserId, 'C0', 'gs.do', value, { at: Math.floor(Date.now() / 1000) - 6 * 60 })).text()).toBe('Slack interaction is more than 5 minutes old');
+    const asker = await person(seen.teamId);
+    const value = JSON.stringify({ v: 1, threadTs: THREAD_TS, answerId: 'a1' });
+    expect((await click(seen, asker.slackUserId, 'C0', 'gs.share', value, { secret: hex(crypto.getRandomValues(new Uint8Array(16))) })).status).toBe(401);
+    expect(await (await click(seen, asker.slackUserId, 'C0', 'gs.share', value, { at: Math.floor(Date.now() / 1000) - 6 * 60 })).text()).toBe('Slack interaction is more than 5 minutes old');
     expect(seen.responses).toEqual([]);
-    expect(await asks(seen, lead, projectId)).toEqual([]);
   });
 
-  it('runs Do it once as any authorized linked clicker in a channel, keeps it open on unauthorized refusal, and refuses forged/unlinked/expired clicks', async () => {
+  it('says that a Do it button of an older release does nothing any more, to its clicker alone', async () => {
     await browser();
     const seen = await installSlack();
-    const lead = await person(seen.teamId, 'member', 'link');
-    const unauthorized = await person(seen.teamId, 'member', 'link');
-    const teammateLead = await person(seen.teamId, 'member', 'link');
-    const { projectId } = await project(lead.principalId);
-    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId: teammateLead.principalId, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
-    const channel = slackId('C');
-    const ask = { projectId, name: 'FIGMA_TOKEN', description: 'Your Figma token' };
-    const { value } = await suggestion(seen, lead, channel, 'secrets.asks.set', ask);
-
-    // An unauthorized teammate gets an ephemeral refusal (without overwriting the public message), and the suggestion stays open!
-    expect((await click(seen, unauthorized.slackUserId, channel, 'gs.do', value)).status).toBe(200);
-    expect(await answered(seen, 1)).toContain('Make secrets.asks.set was not made:');
-    expect(seen.responses[0]?.replace_original).toBe(false);
-    expect(await asks(seen, lead, projectId)).toEqual([]);
-
-    const [body, mac] = value.split('.');
-    const changed = JSON.parse(atob(body ?? ''));
-    const forged = `${btoa(JSON.stringify({ ...changed, asker: unauthorized.principalId, user: unauthorized.slackUserId }))}.${mac ?? ''}`;
-    await click(seen, unauthorized.slackUserId, channel, 'gs.do', forged);
-    expect(await answered(seen, 2)).toBe('This button was not signed by GitSpace, so nothing was done.');
-    expect(seen.responses[1]?.replace_original).toBe(false);
-    expect(await asks(seen, lead, projectId)).toEqual([]);
-
-    // Another authorized linked teammate (e.g. a reviewer clicking on a teammate's thread) can run the public Do it button as themselves!
-    await click(seen, teammateLead.slackUserId, channel, 'gs.do', value);
-    expect(await answered(seen, 3)).toBe('Done: Make secrets.asks.set.');
-    expect(seen.responses[2]?.replace_original).toBe(true);
-    expect(await asks(seen, lead, projectId)).toEqual(['FIGMA_TOKEN']);
-    await click(seen, lead.slackUserId, channel, 'gs.do', value);
-    expect(await answered(seen, 4)).toBe('This suggestion expired or was already used, so nothing was done.');
-
-    const expired = await suggestion(seen, lead, channel, 'secrets.asks.delete', { projectId, name: 'FIGMA_TOKEN' }, -1);
-    await click(seen, lead.slackUserId, channel, 'gs.do', expired.value);
-    expect(await answered(seen, 5)).toBe('This suggestion expired: suggestions last 15 minutes. Ask @GitSpace again.');
-    expect(await asks(seen, lead, projectId)).toEqual(['FIGMA_TOKEN']);
-
-    const emailed = await person(seen.teamId, 'member', 'email');
-    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId: emailed.principalId, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
-    const byEmail = await suggestion(seen, emailed, channel, 'secrets.asks.delete', { projectId, name: 'FIGMA_TOKEN' });
-    await click(seen, emailed.slackUserId, channel, 'gs.do', byEmail.value);
-    expect(await answered(seen, 6)).toMatch(/^GitSpace makes changes from Slack only for a Slack account you linked to yourself in GitSpace\. <https:\/\/[^|]+\/settings\?page=profile&amp;slack-link=[^|]+\|Link this Slack account>/u);
-    expect(seen.responses[5]?.replace_original).toBe(false);
-    expect(await asks(seen, lead, projectId)).toEqual(['FIGMA_TOKEN']);
-    // Refused before it was taken: once linked, the same button still works.
-    await runInDurableObject(vault(), (_instance, state) => {
-      state.storage.sql.exec('INSERT INTO slack_links(slack_user_id, team_id, team_name, name, principal_id, linked_at) VALUES (?, ?, ?, ?, ?, ?)', emailed.slackUserId, seen.teamId, 'Crumb & Co', 'emailed', emailed.principalId, Date.now());
-    });
-    await click(seen, emailed.slackUserId, channel, 'gs.do', byEmail.value);
-    expect(await answered(seen, 7)).toBe('Done: Make secrets.asks.delete.');
-    expect(await asks(seen, lead, projectId)).toEqual([]);
+    const asker = await person(seen.teamId);
+    expect((await click(seen, asker.slackUserId, 'C0', 'gs.do', 'signed-by-an-older-release')).status).toBe(200);
+    expect(await answered(seen, 1)).toContain('Ask @GitSpace again');
+    await click(seen, asker.slackUserId, 'C0', 'gs.do_all', 'signed-by-an-older-release');
+    await answered(seen, 2);
+    expect(seen.responses.map((response) => response.replace_original)).toEqual([false, false]);
+    expect([...seen.posts, ...seen.ephemerals]).toEqual([]);
   });
 
-  it('answers a step-up change with its confirmation link ephemerally, runs nothing until confirmed, and tells the outcome in the thread', async () => {
+  it('tells how a confirmed change went in the thread it was asked for in, to its asker alone', async () => {
     await browser();
     const seen = await installSlack();
-    const lead = await person(seen.teamId, 'member', 'link');
+    const lead = await person(seen.teamId);
     const { projectId, name, revision } = await project(lead.principalId);
     const channel = slackId('C');
-    const { value } = await suggestion(seen, lead, channel, 'project.archive', { projectId, expectedRevision: revision });
-    await click(seen, lead.slackUserId, channel, 'gs.do', value);
-    const text = await answered(seen, 1);
-    expect(seen.responses[0]?.replace_original).toBe(false);
-    const id = /\/confirm\/([^|>]+)\|confirm it in GitSpace>/u.exec(text)?.[1] ?? '';
-    expect(text.startsWith(`Archive project ${name} needs your passkey: <${new URL(`/confirm/${id}`, env.ACCOUNT_URL).href}|confirm it in GitSpace> by <!date^`)).toBe(true);
-    expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'active' });
-
+    const asked = await runAssistantCalls(env, { surface: 'slack', teamId: seen.teamId, slackUserId: lead.slackUserId }, [{ path: 'project.archive', input: { projectId, expectedRevision: revision } }]);
+    if (asked.status !== 'confirm') throw new Error(JSON.stringify(asked));
+    const { id } = asked.confirmation;
+    await vault().slackRememberConfirmation({ confirmationId: id, channel, threadTs: THREAD_TS, slackUserId: lead.slackUserId, ephemeral: true, expiresAt: Date.now() + 60_000 });
     expect(await confirm(lead.browser, id)).toBe(200);
     expect(seen.ephemerals).toEqual([{ channel, user: lead.slackUserId, threadTs: THREAD_TS, text: `Done: Archive project ${name}.` }]);
     // The archive is a queued operation: it lands after the confirmation's answer.
     await vi.waitFor(async () => expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'archived' }), { timeout: 10_000 });
     expect(seen.posts).toEqual([]);
   });
+
   it('shares an answer to the channel only on its asker’s click, once', async () => {
     await browser();
     const seen = await installSlack();
-    const asker = await person(seen.teamId, 'member', 'link');
-    const other = await person(seen.teamId, 'member', 'link');
+    const asker = await person(seen.teamId);
+    const other = await person(seen.teamId);
     const channel = slackId('C');
     const key: AssistantThreadKey = { surface: 'slack', teamId: seen.teamId, channelId: channel, threadTs: THREAD_TS, principalId: asker.principalId };
     const thread = await assistantThread(env, key);
@@ -285,36 +188,5 @@ describe('Slack buttons (A6)', () => {
     await click(seen, asker.slackUserId, channel, 'gs.share', value);
     expect(await answered(seen, 2)).toBe('Only the person GitSpace answered can share this answer, once.');
     expect(seen.posts).toHaveLength(1);
-  });
-
-  it('keeps remaining suggestion buttons clickable after Do it, announces in the channel, and runs Do all in one click', async () => {
-    await browser();
-    const seen = await installSlack();
-    const lead = await person(seen.teamId, 'member', 'link');
-    const { projectId } = await project(lead.principalId);
-    const channel = slackId('C');
-    const first = await suggestion(seen, lead, channel, 'secrets.asks.set', { projectId, name: 'FIRST_SECRET', description: 'First' });
-    const second = await suggestion(seen, lead, channel, 'secrets.asks.set', { projectId, name: 'SECOND_SECRET', description: 'Second' });
-    const third = await suggestion(seen, lead, channel, 'secrets.asks.set', { projectId, name: 'THIRD_SECRET', description: 'Third' });
-
-    // Clicking #1 keeps #2 and #3 clickable in the replaced message (plus a Do all (2) button) and tells the channel.
-    await click(seen, lead.slackUserId, channel, 'gs.do', first.value);
-    expect(await answered(seen, 1)).toBe('Done: Make secrets.asks.set.');
-    expect(await asks(seen, lead, projectId)).toEqual(['FIRST_SECRET']);
-    const afterFirst = seen.responses[0]?.blocks ?? [];
-    expect(afterFirst.length).toBe(4); // status section + 2 remaining suggestions + Do all (2) actions row
-    const doAllBlock = afterFirst[3] as { type: string; elements: Array<{ action_id: string; text: { text: string }; value: string }> };
-    expect(doAllBlock.elements[0]?.action_id).toBe('gs.do_all');
-    expect(doAllBlock.elements[0]?.text.text).toBe('Do all (2)');
-    expect(seen.posts).toEqual([{ channel, threadTs: THREAD_TS, text: `<@${lead.slackUserId}> ran via GitSpace: Make secrets.asks.set.` }]);
-
-    // Clicking Do all (2) runs both remaining suggestions and posts one combined update to the channel.
-    await click(seen, lead.slackUserId, channel, 'gs.do_all', doAllBlock.elements[0]!.value);
-    expect(await answered(seen, 2)).toBe('Done: Make secrets.asks.set.\nDone: Make secrets.asks.set.');
-    expect(seen.responses[1]?.blocks).toBeUndefined();
-    expect((await asks(seen, lead, projectId)).sort()).toEqual(['FIRST_SECRET', 'SECOND_SECRET', 'THIRD_SECRET']);
-    expect(seen.posts).toHaveLength(2);
-    expect(seen.posts[1]).toEqual({ channel, threadTs: THREAD_TS, text: `<@${lead.slackUserId}> ran via GitSpace:\n• Make secrets.asks.set\n• Make secrets.asks.set` });
-    void second; void third;
   });
 });

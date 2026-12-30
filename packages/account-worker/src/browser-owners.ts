@@ -2,16 +2,18 @@
 // or the team's when an Owner or Admin paired it as the team's. A person sees their own and the team's; Owners and
 // Admins see every one. Its owner alone confirms, names and notes it, approves it for projects and gives it powers;
 // a team Chrome's Owners and Admins manage it, and a project's Leads, Owners and Admins approve it there. Its owner and
-// every Owner and Admin unpair it. A personal Chrome is used only in a turn of its owner or while they hold the
-// workspace; automations and bots' turns use team Chromes only. A person makes one of their own Chromes their default;
+// every Owner and Admin unpair it. A personal Chrome is used only in a turn that its owner alone wrote in, while they hold
+// the workspace; automations and bots' turns use team Chromes only. A person makes one of their own Chromes their default;
 // a project's default is a team Chrome. A call naming no Chrome uses the person's, then the project's (`defaultChrome`).
 import type { RuntimeBrowserDefaultReason } from '@gitspace/protocol-runtime';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { PROCEDURE_POLICY, whyAccount, type AccountRole } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
 import { browserShareAccount } from './browser-share.js';
 import { actingFor, workspaceHolders } from './acting-person.js';
 import { projectRefusal } from './runtime-access.js';
 import { needsYouChanged } from './needs-you/reader.js';
+import { otherAuthors } from './turn-words.js';
 
 /** What an Owner or Admin may do with team Chromes, and what Settings › Browsers' Team pairing takes: the account action
  * of `runtime.browserTrust`, the trust root a pairing is minted under. */
@@ -34,8 +36,9 @@ export interface BrowserTeam {
 export interface BrowserViewer { principalId: string; accountRole: AccountRole }
 
 /** Who a workspace's use of Chromes is for: `actor`, the person a turn acts as (null for an automation's or the
- * system's), and the workspace's handle holders. */
-export interface BrowserUse { actor: string | null; holders: readonly string[] }
+ * system's); the workspace's handle holders; `othersWrote`, whether another person wrote or answered in that turn; and
+ * `noTurn`, asked for the Browser tab, what the holders' turns may use. */
+export interface BrowserUse { actor: string | null; holders: readonly string[]; othersWrote?: boolean; noTurn?: boolean }
 
 /** Whether `role` pairs and manages team Chromes (Owners and Admins). */
 export function teamBrowserManager(role: AccountRole): boolean {
@@ -46,13 +49,14 @@ export function teamBrowserManager(role: AccountRole): boolean {
  * the Chrome's. */
 export interface OwnedChrome { owner: string | null; ownerName: string; name: string }
 
-/** Whose Chromes a conversation of workspace `workspaceId` may use: the person it acts as now (`actingFor`; null for an
- * automation's or the system's turn) and the workspace's handle holders. With no conversation (the Browser tab), a turn
- * of its holders: the first of them acting. */
+/** Whose Chromes a conversation of workspace `workspaceId` may use now: the person it acts as (`actingFor`; null for an
+ * automation's or the system's turn), the workspace's handle holders, and whether another person wrote in the turn. With
+ * no conversation (the Browser tab), what its holders' turns may use. */
 export async function workspaceBrowserUse(env: Env, storage: DurableObjectStorage, workspaceId: string, conversationId: string | null): Promise<BrowserUse> {
   const [holders, actor] = await Promise.all([workspaceHolders(env, workspaceId), conversationId === null ? null : actingFor(storage, conversationId)]);
-  if (actor === null) return { actor: holders[0] ?? null, holders };
-  return { actor: actor.system ? null : actor.principalId, holders };
+  if (actor === null) return { actor: holders[0] ?? null, holders, noTurn: true };
+  const othersWrote = actor.turnId !== null && otherAuthors(storage, actor.turnId).some(({ author, how }) => author !== SYSTEM_ACTOR && (how === 'wrote' || how === 'answered'));
+  return { actor: actor.system ? null : actor.principalId, holders, othersWrote };
 }
 
 /** Whether `viewer` approves team Chromes in project `projectId`: an Owner or Admin, or one of its people whose project
@@ -94,7 +98,7 @@ export function browserApproveRefusal(chrome: OwnedChrome, viewer: BrowserViewer
 }
 
 /** Why `chrome` may not be a project's default; null when it may: a team Chrome only, since a person's Chrome is used
- * only in their own turns and the workspaces they hold. */
+ * only in their own turns, in a workspace they hold. */
 export function browserProjectDefaultRefusal(chrome: OwnedChrome): string | null {
   return chrome.owner === null ? null : `"${chrome.name}" is ${chrome.ownerName}’s Chrome, and a project’s default is a team Chrome: other people’s turns could not use it. ${chrome.ownerName} makes it their own default in Settings › You › Browsers`;
 }
@@ -116,14 +120,18 @@ export function defaultChrome(usable: readonly string[], personDefault: string |
   return only !== undefined && others.length === 0 ? { pairingId: only, why: 'only' } : null;
 }
 
-/** Why a workspace's agents may not use `chrome` for `use` now, null when they may: a team Chrome always; a personal one
- * in a person's turn while its owner is that person or holds the workspace. `bot`: whether `use.actor` is a bot. */
+/** Why a workspace's agents may not use `chrome` for `use` now, null when they may: a team Chrome always; a personal one in
+ * a turn that its owner alone wrote in, while they hold the workspace or nobody does. Several people can hold it, so
+ * holding it alone lends nobody's Chrome to the others. `bot`: whether `use.actor` is a bot. */
 export function browserUseRefusal(chrome: OwnedChrome, use: BrowserUse, bot: boolean): string | null {
   if (chrome.owner === null) return null;
-  const only = `"${chrome.name}" is ${chrome.ownerName}’s Chrome, used only while ${chrome.ownerName} holds this workspace`;
+  const only = `"${chrome.name}" is ${chrome.ownerName}’s Chrome, used only when ${chrome.ownerName} holds this workspace and asks for it`;
+  const holds = use.holders.length === 0 || use.holders.includes(chrome.owner);
+  if (use.noTurn) return holds ? null : only;
   if (use.actor === null) return `${only}; automations use team Chromes only`;
   if (bot) return `${only}; a bot’s turns use team Chromes only`;
-  return chrome.owner === use.actor || use.holders.includes(chrome.owner) ? null : only;
+  if (chrome.owner !== use.actor || !holds) return only;
+  return use.othersWrote ? `${only}. Somebody else wrote in this turn too, so it takes a new message of ${chrome.ownerName}’s` : null;
 }
 
 /** The team as the relay reads it: its people from the vault, by display name, else email; the first Owner without

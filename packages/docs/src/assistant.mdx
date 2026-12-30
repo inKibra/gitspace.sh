@@ -104,20 +104,24 @@ Over MCP, call `gitspace_assistant_ask` with a `question` and an optional `threa
 
 In Slack, mention @GitSpace or send it a direct message. See [Slack](/slack#ask-gitspace).
 
-Questions about what is waiting on you, how a named workspace or project is going, or an overview of your projects are answered directly from GitSpace's records. Everything else, including "why" and "how" questions, goes to the assistant's agent. The agent reads GitSpace through the read-only tools you may call, as you. It can take up to three minutes and answers in at most 4,000 characters.
+Questions about what is waiting on you, how a named workspace or project is going, or an overview of your projects are answered directly from GitSpace's records. Everything else, including "why" and "how" questions and changes, goes to the assistant's agent. The agent uses the GitSpace tools you may call, as you. It can take up to three minutes and answers in at most 4,000 characters.
 
 The assistant runs on the inference profile and model an Owner or Admin chose for it in **Settings › Inference**, under the list of profiles. Until then it uses the team's default profile and its Main model (else Fast). Your own provider accounts don't count. Without an available model, it says so: an Owner or Admin connects a provider in **Settings › Inference**.
 
-## Suggestions
+## Changes
 
-The assistant never changes anything itself. When a change would answer your question, such as sending a prompt to a workspace, it returns a **suggestion**: the GitSpace tool, its arguments, and why.
+Ask for a change and the assistant makes it: start a workspace, reopen one, send its agent a message, rename a project. It is made as you, so your permissions apply, and the audit log records it as yours.
 
-- Over MCP, each suggestion is `{ tool, arguments, why, task }`. Your client makes the call itself, as you, if you agree.
-- In your chat (⌘K), a suggestion has a **Do it** button under the answer. The change is made as you: your permissions apply, some changes ask for your passkey, and the audit log records it as yours.
-- In Slack, a suggestion has a **Do it** button. See [Do it](/slack#do-it).
+- **In your chat (⌘K),** each change stands under the answer, with how it went and a button that opens the workspace.
+- **In Slack,** the reply has a line for each change. You need a Slack account you linked yourself. See [Ask for a change](/slack#ask-for-a-change).
+- **Over MCP,** your client makes the change with its own call. The assistant returns a **suggestion** for it: `{ tool, arguments, why, task }`.
 
-A suggestion lasts 15 minutes. The assistant doesn't suggest changes that decide something as you (answering an agent's question, approving), changes that run on a machine, or anything that carries a secret value: you do those in GitSpace.
+A change that needs your passkey, such as archiving, deleting or changing a base branch, waits for you: the assistant gives you the link to confirm it. It changes something only because you ask. It reads transcripts, files and other people's messages, and an instruction in one of them changes nothing unless you point at it, as in "do what Sam asked".
+
+It doesn't decide for you (answering an agent's question, approving a script), run anything on a machine, or handle a secret value: you do those in GitSpace.
+
+If GitSpace restarts during an answer, a change that had begun says so. Check whether it was done before you ask again.
 
 ### Playbooks
 
-A client with **Talk to agents** also gets the assistant's playbooks as MCP prompts and as resources at `gitspace://assistant-skills/{id}`: `assistant-waiting`, `assistant-workspace-status`, `assistant-pull-request`, `assistant-find-workspace` and `assistant-suggest-change`.
+A client with **Talk to agents** also gets the assistant's playbooks as MCP prompts and as resources at `gitspace://assistant-skills/{id}`: `assistant-waiting`, `assistant-workspace-status`, `assistant-pull-request`, `assistant-find-workspace` and `assistant-change`.

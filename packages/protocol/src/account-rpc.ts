@@ -311,7 +311,6 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'assistant.chat.search': 'cloud',
   'assistant.chat.ask': 'cloud',
   'assistant.chat.follow': 'cloud',
-  'assistant.chat.do': 'cloud',
   'assistant.chat.started': 'cloud',
   'assistant.chat.delete': 'cloud',
   'assistant.chat.clear': 'cloud',

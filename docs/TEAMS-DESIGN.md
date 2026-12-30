@@ -549,8 +549,8 @@ resources a turn uses.
   Admins see every one, with its owner's name. Its owner alone confirms, names and notes it, approves it for projects
   and sets its powers; a team Chrome is managed by Owners and Admins and approved by a project's Leads, Owners and
   Admins. Its owner and every Owner and Admin unpair it; each unpair is in the audit log, and an owner whose Chrome
-  someone else unpaired is told who. A personal Chrome runs agent steps and scripts only in a turn
-  its owner starts or in a workspace they hold; automations' and bots' turns use team Chromes only, and the agent's
+  someone else unpaired is told who. A personal Chrome runs agent steps and scripts only in a turn its owner alone wrote
+  in, while they hold the workspace: a co-holder's message never reaches it; automations' and bots' turns use team Chromes only, and the agent's
   Chrome list and refusals say why one is not available. Comments and captures made at a Chrome are its owner's. A
   Chrome's popup adds tabs only to workspaces it may be used in: a personal Chrome's owner's projects, a team Chrome's
   approving projects. Chromes paired before owners existed were unpaired once by that release, and the Owners and
@@ -586,10 +586,13 @@ resources a turn uses.
     is posted in the thread as the agent's words, at most once every 30 minutes a thread. Clearing the kind on the
     channel, or removing the channel, stops it; the Slack tables hold only channel and thread ids, times and a hash
     of the last post.
-  - **Writes.** The bot changes nothing itself. A change the agent suggests is a **Do it** button: in a direct message
-    only the asker can press it, in a channel or group DM any teammate, from a Slack account they linked themselves,
-    within 15 minutes; it runs as whoever pressed it, under their permissions, with a passkey confirmation in GitSpace
-    for a change that needs one. A prompt it sends to a workspace reports its start and its end back to the thread.
+  - **Writes.** The assistant makes the change it is asked for at once, as the asker and under their permissions; only
+    their message sets it off, and only from a Slack account they linked themselves (one known by its email alone is
+    offered the link). GitSpace adds a line of its own for each change, with the workspace it touched. A change that
+    needs a passkey waits for it: the link goes to the asker alone, and the thread is told how it went. A prompt it
+    sends to a workspace reports its end back to the thread. An app that posts as a person who linked their account
+    counts as that person; every other bot is ignored. In Cmd+K it is the same. An MCP client gets the change as a
+    suggestion and makes it with its own call.
   - **Older installs.** An app made from the manifest before the assistant lacks the history scopes: it answers
     mentions only, in fixed sentences, and the Owners and Admins get a Needs-you row to update the app and reinstall.
     An app made before channel reading holds every scope but not the two channel events, which GitSpace cannot see

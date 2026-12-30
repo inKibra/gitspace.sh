@@ -61,13 +61,13 @@ describe('assistant.ask (A11)', () => {
     expect(again).toMatchObject({ answer: 'Still just that one.', thread: first.thread });
     expect(model.agent.at(-1)).toContain(`You lead ${mine.name}.`);
     await runInDurableObject(await threadObject(mcpKey(maya, first.thread)), (_instance, state) => {
-      for (const table of ['assistant_thread', 'assistant_calls', 'assistant_answers', 'assistant_suggestions']) {
+      for (const table of ['assistant_thread', 'assistant_calls', 'assistant_answers']) {
         expect(JSON.stringify(state.storage.sql.exec(`SELECT * FROM ${table}`).toArray())).not.toContain('who else is on them');
       }
     });
   });
 
-  it('keeps a suggested change for the asker without making it; the client makes it itself through its own policy', async () => {
+  it('hands a suggested change to the client without making it; the client makes it itself through its own policy', async () => {
     const maya = await client();
     const { projectId, name, revision } = await project(maya.principalId);
     const archive = { projectId, expectedRevision: revision };
@@ -79,9 +79,6 @@ describe('assistant.ask (A11)', () => {
     expect(answered.suggestions).toEqual([{ tool: 'gitspace_project_archive', arguments: archive, why: 'It is finished.' }]);
     expect(toolResults(model.agent[1] ?? '').join('')).toContain(`Kept for the asker to make themselves: Archive project ${name}. Nothing was changed`);
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'active' });
-    await runInDurableObject(await threadObject(mcpKey(maya, answered.thread)), (_instance, state) => {
-      expect(state.storage.sql.exec('SELECT tool, title, state FROM assistant_suggestions').toArray()).toEqual([{ tool: 'project.archive', title: `Archive project ${name}`, state: 'open' }]);
-    });
     // Made by the client itself, the change waits on the person's passkey as any client's would.
     const made = await rpc(maya, 'project.archive', archive);
     expect(made).toMatchObject({ status: 403, body: { error: { code: STEP_UP_CONFIRM } } });
@@ -139,7 +136,7 @@ describe('assistant.ask (A11)', () => {
     expect(answered.answer).toBe('I cannot do that.');
     const results = toolResults(model.agent[1] ?? '');
     expect(results[0]).toContain('gitspace_audit_export is not available to the assistant: a bulk export.');
-    expect(results[1]).toContain('gitspace_project_archive changes something, so you cannot call it');
+    expect(results[1]).toBe('gitspace_project_archive changes something: use suggest_change.');
     expect((await ledger(maya, answered.thread)).map((call) => [call.tool, call.outcome])).toEqual([['gitspace_audit_export', 'refused'], ['gitspace_project_archive', 'refused']]);
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'active' });
   });
@@ -266,10 +263,10 @@ describe('assistant.ask (A11)', () => {
     ]);
     const answered = await rpc(maya, 'assistant.ask', { question: 'get the slot-hold test fixed', thread: 'fix-tests' });
     const { suggestions } = z.object({ status: z.literal('ok'), value: z.object({ suggestions: z.array(z.object({ tool: z.string(), arguments: z.record(z.string(), z.unknown()), task: z.unknown() })) }) }).parse(answered.body).value;
-    for (const { tool } of calls) expect(toolResults(model.agent[1] ?? '').join('')).toContain(`The assistant sends prompts to a workspace's main conversation only, whose outcome it reports: suggest ${tool} without conversationId.`);
-    const nonces = await runInDurableObject(await threadObject(mcpKey(maya, 'fix-tests')), (_instance, state) => state.storage.sql.exec<{ nonce: string }>('SELECT nonce FROM assistant_suggestions ORDER BY rowid').toArray().map((row) => row.nonce));
-    const threadId = await assistantThreadId(mcpKey(maya, 'fix-tests'));
-    const [session, submit] = nonces.map((nonce) => `assistant:${threadId}:${nonce}`);
+    for (const { tool } of calls) expect(toolResults(model.agent[1] ?? '').join('')).toContain(`The assistant sends prompts to a workspace's main conversation only, whose outcome it reports: use ${tool} without conversationId.`);
+    const TaskSchema = z.object({ requestId: z.string().startsWith(`assistant:${await assistantThreadId(mcpKey(maya, 'fix-tests'))}:`) });
+    const [session, submit] = suggestions.map((suggestion) => TaskSchema.parse(suggestion.task).requestId);
+    expect(session).not.toBe(submit);
     expect(suggestions).toEqual([
       { tool: 'gitspace_runtime_session', arguments: { ...place, command: { type: 'prompt', text, requestId: session } }, task: { ...place, requestId: session } },
       { tool: 'gitspace_workspace_prompt', arguments: { ...place, text, requestId: submit }, task: { ...place, requestId: submit } },

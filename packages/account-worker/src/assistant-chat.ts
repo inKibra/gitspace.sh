@@ -1,4 +1,4 @@
-// A person's one endless chat with GitSpace (Cmd+K): what they asked, what GitSpace answered, the changes it suggested and
+// A person's one endless chat with GitSpace (Cmd+K): what they asked, what GitSpace answered, the changes it made and
 // the workspaces started from it, until they delete it. It lives in an object of its own, named by the person
 // (`chatObject`), of the assistant threads' class (`assistant-thread.ts`). Only calls signed by a browser of theirs reach
 // it (`account-chat-rpc.ts`).
@@ -10,14 +10,14 @@
 // stands, the last exchanges and a search of the rest. What it may read and link is decided by their rights at that moment
 // (`chatPlaces`): the words of an earlier answer stay, a link to a workspace they lost does not.
 import { z } from 'zod';
-import { CHAT_PAGE, type ChatEntry, type ChatPlace, type ChatSuggestion } from '@gitspace/protocol/assistant-chat';
+import { CHAT_PAGE, type ChatChange, type ChatEntry, type ChatPlace } from '@gitspace/protocol/assistant-chat';
 import type { AccountDirectorySnapshot } from '@gitspace/protocol/account-directory';
 import { accountObject } from './account-objects.js';
 import { chatFormat } from './assistant-fixed.js';
-import type { SuggestionWorkspace } from './assistant-suggestions.js';
+import type { ChangedWorkspace } from './assistant-changes.js';
 import { AssistantSubjectSchema, type AssistantSubject } from './assistant-subject.js';
-import { ASSISTANT_SUGGESTION_TTL_MS, type AssistantThreadDO } from './assistant-thread.js';
-import { base64url } from './github-api.js';
+import type { AssistantThreadDO } from './assistant-thread.js';
+import type { AssistantMade } from './assistant-tools.js';
 import type { ProjectViewer } from './project-authority.js';
 
 /** What one person's chat holds; past it, the oldest exchanges go. An exchange is 1 to 10 KB. */
@@ -33,13 +33,15 @@ const SUBJECT_MS = 60 * 60_000;
 const FOUND_FOR_AGENT = 8;
 const FOUND_ANSWER_CHARACTERS = 1_500;
 const EXCERPT_CHARACTERS = 160;
-const REASON_CHARACTERS = 300;
+const REASON_CHARACTERS = 1_200;
 
 const WorkspaceSchema = z.object({ projectId: z.string(), workspaceId: z.string() });
 const SuggestionSchema = z.object({
   nonce: z.string(), tool: z.string(), argsJson: z.string(), title: z.string(), why: z.string(), expiresAt: z.number(),
   state: z.enum(['open', 'pressed', 'done', 'confirm', 'failed']), reason: z.string().nullable(), confirmUrl: z.string().nullable(), workspace: WorkspaceSchema.nullable(),
 });
+// `suggestions` are the changes the answer made. The name, `expiresAt` and the states are those of the releases that only
+// suggested them, whose rows are here and which can still read these: `open` was never made, `pressed` has begun.
 const BodySchema = z.object({
   at: z.number(), question: z.string(), answer: z.string().nullable(), failure: z.string().nullable(),
   place: z.object({ projectId: z.string(), workspaceId: z.string().nullable() }).nullable(), subject: AssistantSubjectSchema.nullable(),
@@ -54,11 +56,6 @@ export interface ChatRows { rows: ChatRow[]; older: boolean; newer: boolean }
 export interface ChatCursor { before?: string; after?: string; around?: string }
 /** A question as its asker's browser sends it, with who they are now. */
 export interface ChatQuestion { id: string; question: string; place: ChatPlace | null; deviceId: string; viewer: ProjectViewer }
-/** How a pressed suggestion went. */
-export type ChatOutcome =
-  | { state: 'done'; workspace: SuggestionWorkspace | null }
-  | { state: 'confirm'; confirmUrl: string }
-  | { state: 'failed'; reason: string };
 /** What `follow` writes, a line of JSON each (`ChatEventCodec` says what they mean). */
 export const ChatWrittenSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('status'), text: z.string() }),
@@ -127,7 +124,7 @@ const MessageSchema = z.object({ workspaceId: z.string().optional(), text: z.str
 /** `row` as its person may see it now. */
 export function chatEntry(row: ChatRow, places: ChatPlaces, accountUrl: string): ChatEntry {
   const { body } = row;
-  const workspace = (ref: SuggestionWorkspace | null) => {
+  const workspace = (ref: ChangedWorkspace | null) => {
     const seen = ref === null ? undefined : places.workspaces.get(ref.workspaceId);
     return ref === null || seen === undefined ? null : { projectId: seen.projectId, workspaceId: ref.workspaceId, name: seen.name };
   };
@@ -143,24 +140,31 @@ export function chatEntry(row: ChatRow, places: ChatPlaces, accountUrl: string):
     id: row.id, askedAt: new Date(body.at).toISOString(), question: body.question, state: row.state, failure: body.failure,
     answer: body.answer === null ? null : withoutLostLinks(body.answer, accountUrl, places),
     about: subject, projectId: project ?? null, workspace: workspace(body.workspace),
-    suggestions: body.suggestions.map((suggestion): ChatSuggestion => {
-      const message = MessageSchema.safeParse(JSON.parse(suggestion.argsJson)).data;
+    changes: body.suggestions.map((change): ChatChange => {
+      const message = MessageSchema.safeParse(JSON.parse(change.argsJson)).data;
       const text = message?.text ?? message?.command?.text;
       const to = places.workspaces.get(message?.workspaceId ?? '')?.name;
       return {
-        nonce: suggestion.nonce, title: suggestion.title, why: suggestion.why, detail: text === undefined ? null : `${to === undefined ? '' : `To ${to}: `}${text}`,
-        expiresAt: new Date(suggestion.expiresAt).toISOString(), state: suggestion.state === 'open' && suggestion.expiresAt <= Date.now() ? 'expired' : suggestion.state,
-        reason: suggestion.reason, confirmUrl: suggestion.confirmUrl, workspace: workspace(suggestion.workspace),
+        nonce: change.nonce, title: change.title, why: change.why, detail: text === undefined ? null : `${to === undefined ? '' : `To ${to}: `}${text}`,
+        state: change.state === 'open' ? 'expired' : change.state === 'pressed' ? 'making' : change.state,
+        reason: change.reason, confirmUrl: change.confirmUrl, workspace: workspace(change.workspace),
       };
     }),
   };
 }
 
+/** What the agent is told of a change it made, or in an older release only suggested. */
+function toldChange({ state, title, reason }: ChatChange): string {
+  if (state === 'done') return `You made the change "${title}".`;
+  if (state === 'failed') return `The change "${title}" was not made (${reason ?? ''}).`;
+  if (state === 'confirm') return `The change "${title}" waited for their passkey.`;
+  return state === 'expired' ? `You suggested "${title}", and it was not made.` : `You began the change "${title}", and it is not known whether it went through: check before you make it again.`;
+}
+
 /** One exchange as the agent reads it. */
 function told(row: ChatRow, places: ChatPlaces, accountUrl: string, characters: number): string {
   const entry = chatEntry(row, places, accountUrl);
-  const lines = [`[${entry.askedAt.slice(0, 16).replace('T', ' ')} UTC] They asked: ${entry.question}`, entry.answer === null ? 'You gave no answer.' : `You answered: ${entry.answer.slice(0, characters)}`];
-  for (const suggestion of entry.suggestions) lines.push(`You suggested "${suggestion.title}": ${suggestion.state === 'done' ? 'they did it' : suggestion.state === 'failed' ? `it failed (${suggestion.reason ?? ''})` : suggestion.state === 'confirm' ? 'it waits for their passkey' : 'they did not do it'}.`);
+  const lines = [`[${entry.askedAt.slice(0, 16).replace('T', ' ')} UTC] They asked: ${entry.question}`, entry.answer === null ? 'You gave no answer.' : `You answered: ${entry.answer.slice(0, characters)}`, ...entry.changes.map(toldChange)];
   if (entry.workspace !== null) lines.push(`They started workspace "${entry.workspace.name}" (workspaceId ${entry.workspace.workspaceId}, projectId ${entry.workspace.projectId}) from it.`);
   return lines.join('\n');
 }
@@ -283,7 +287,6 @@ export class AssistantChat {
       if (writing.stop.signal.aborted) return;
       // Loaded on the first question, not at startup: the account worker's startup is near Cloudflare's limit (`GhostDO`).
       const [{ answerQuestion }, { runAssistant }] = await Promise.all([import('./assistant.js'), import('./assistant-agent.js')]);
-      const made = new Map<string, { tool: string; argsJson: string }>();
       let places: ChatPlaces = { projects: new Map(), workspaces: new Map() };
       const answered = await answerQuestion(env, {
         actor: { surface: 'web', deviceId: asked.deviceId }, viewer, question: asked.question, channelProject: place?.projectId ?? null, context: null, agent: true,
@@ -294,12 +297,7 @@ export class AssistantChat {
         answer: (request) => runAssistant(env, {
           // What the agent looked up holds the question's words, and nobody reads it back: the chat keeps none of it.
           async recordCall() {},
-          async suggest(_principalId, { tool, args, title }) {
-            const nonce = base64url(crypto.getRandomValues(new Uint8Array(16)));
-            const argsJson = JSON.stringify(args);
-            made.set(nonce, { tool, argsJson });
-            return { nonce, tool, argsJson, title, expiresAt: Date.now() + ASSISTANT_SUGGESTION_TTL_MS };
-          },
+          keep: async (made) => { this.#made(id, made); },
         }, request, {
           signal: writing.stop.signal,
           onText: (round, delta) => {
@@ -313,13 +311,7 @@ export class AssistantChat {
           },
         }),
       });
-      this.#change(id, answered.failed ? 'failed' : 'answered', (body) => ({
-        ...body, subject: answered.subject, ...(answered.failed ? { failure: answered.text } : { answer: answered.text }),
-        suggestions: answered.suggestions.flatMap<Body['suggestions'][number]>(({ nonce, title, why }) => {
-          const call = made.get(nonce);
-          return call === undefined ? [] : [{ nonce, title, why, ...call, expiresAt: Date.now() + ASSISTANT_SUGGESTION_TTL_MS, state: 'open', reason: null, confirmUrl: null, workspace: null }];
-        }),
-      }));
+      this.#change(id, answered.failed ? 'failed' : 'answered', (body) => ({ ...body, subject: answered.subject, ...(answered.failed ? { failure: answered.text } : { answer: answered.text }) }));
     } catch (error) {
       if (writing.stop.signal.aborted) return;
       const reason = error instanceof Error ? error.message : String(error);
@@ -369,26 +361,17 @@ export class AssistantChat {
       SELECT seq FROM (SELECT seq, SUM(LENGTH(body)) OVER (ORDER BY seq DESC) AS kept FROM assistant_chat_entries) WHERE kept > ?)`, CHAT_BYTES_KEPT);
   }
 
-  /** Takes suggestion `nonce` of `id` to be made, once and in time. */
-  take(id: string, nonce: string): { tool: string; argsJson: string } {
-    const { state, body } = this.entry(id);
-    const suggestion = body.suggestions.find((candidate) => candidate.nonce === nonce);
-    if (suggestion === undefined || suggestion.state !== 'open' || suggestion.expiresAt <= Date.now()) throw new Error('This suggestion expired or was already used. Ask again for a new one');
-    this.#change(id, state, (current) => ({ ...current, suggestions: current.suggestions.map((candidate) => candidate.nonce === nonce ? { ...candidate, state: 'pressed' } : candidate) }));
-    return { tool: suggestion.tool, argsJson: suggestion.argsJson };
-  }
-
-  settle(id: string, nonce: string, outcome: ChatOutcome): ChatRow {
-    const { state } = this.entry(id);
-    const settled = {
-      state: outcome.state, reason: outcome.state === 'failed' ? outcome.reason.slice(0, REASON_CHARACTERS) : null,
-      confirmUrl: outcome.state === 'confirm' ? outcome.confirmUrl : null, workspace: outcome.state === 'done' ? outcome.workspace : null,
+  /** Writes a change that the answer to `id` makes: that it began, then how it went. */
+  #made(id: string, { nonce, tool, argsJson, title, why, outcome }: AssistantMade): void {
+    const made: Body['suggestions'][number] = {
+      nonce, tool, argsJson, title, why, expiresAt: 0, state: outcome === null ? 'pressed' : outcome.status === 'refused' ? 'failed' : outcome.status,
+      reason: outcome?.status === 'refused' || outcome?.status === 'failed' ? outcome.reason.slice(0, REASON_CHARACTERS) : null,
+      confirmUrl: outcome?.status === 'confirm' ? outcome.confirmation.url : null, workspace: outcome?.status === 'done' ? outcome.workspace : null,
     };
-    this.#change(id, state, (body) => ({ ...body, suggestions: body.suggestions.map((candidate) => candidate.nonce === nonce ? { ...candidate, ...settled } : candidate) }));
-    return this.entry(id);
+    this.#change(id, 'answering', (body) => ({ ...body, suggestions: [...body.suggestions.filter((kept) => kept.nonce !== nonce), made] }));
   }
 
-  started(id: string, workspace: SuggestionWorkspace): ChatRow {
+  started(id: string, workspace: ChangedWorkspace): ChatRow {
     this.#change(id, this.entry(id).state, (body) => ({ ...body, workspace }));
     return this.entry(id);
   }

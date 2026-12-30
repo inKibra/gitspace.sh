@@ -1,8 +1,8 @@
-// Tasks from the GitSpace assistant (map A9): a prompt the asker confirmed runs as a watched turn of its workspace,
-// which reports its start and end to the asker's thread object; the thread posts "started" once and the outcome once,
-// in a channel as a message only the asker sees with Share, in a DM as a message the outcome replaces. A run waiting on
-// a person gets the link where they answer, never a form. Slack's Web API is faked at the fetch boundary; the
-// workspace's run read is the thread object's `readTaskRun`.
+// Tasks from the GitSpace assistant (map A9): a prompt it sent for the asker runs as a watched turn of its workspace,
+// which reports its start and end to the asker's thread object; the thread posts the outcome once, in a channel as a
+// message only the asker sees with Share, in a DM as a message. A run waiting on a person gets the link where they answer,
+// never a form. Slack's Web API is faked at the fetch boundary; the workspace's run read is the thread object's
+// `readTaskRun`.
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
@@ -12,7 +12,7 @@ import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import type { RuntimeRun } from '@gitspace/protocol-runtime/session-controls';
 import type { WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { emptyWorkspaceStatus, type WorkspaceReport } from '@gitspace/protocol-workspace';
-import { assistantTaskCall, assistantTaskStarted } from '../src/assistant-tasks.js';
+import { assistantPrompt, assistantTaskRequestId } from '../src/assistant-tasks.js';
 import { AssistantThreadDO, assistantThread, assistantThreadId, type AssistantThreadKey } from '../src/assistant-thread.js';
 import { automationTurnHooks, submitWatchedTurn, type AutomationTurnHooks } from '../src/automation-turns.js';
 import type { AutomationTurnReport } from '../src/project-automations.js';
@@ -29,12 +29,11 @@ const vault = () => env.CREDENTIALS.getByName(env.ACCOUNT_ID);
 interface Seen {
   replies: Array<{ channel: string; user: string; threadTs: string; text: string; blocks: string }>;
   says: Array<{ channel: string; text: string }>;
-  updates: Array<{ channel: string; ts: string; text: string }>;
 }
 
 /** Installs the team's Slack app with credentials and a bot token made here, and fakes Slack's Web API. */
 async function slack(): Promise<Seen> {
-  const seen: Seen = { replies: [], says: [], updates: [] };
+  const seen: Seen = { replies: [], says: [] };
   const credentials = { clientId: '1234567890.9876543210', clientSecret: crypto.randomUUID().replaceAll('-', ''), signingSecret: crypto.randomUUID().replaceAll('-', '') };
   const token = `bot-${crypto.randomUUID()}`;
   const form = async (request: { formData(): Promise<FormData> }) => Object.fromEntries([...(await request.formData()).entries()].map(([name, value]) => [name, String(value)]));
@@ -54,11 +53,6 @@ async function slack(): Promise<Seen> {
       seen.says.push({ channel: body.channel ?? '', text: body.text ?? '' });
       return HttpResponse.json({ ok: true, ts: `1764590000.00${seen.says.length}` });
     }),
-    http.post(`${API}/chat.update`, async ({ request }) => {
-      const body = await form(request);
-      seen.updates.push({ channel: body.channel ?? '', ts: body.ts ?? '', text: body.text ?? '' });
-      return HttpResponse.json({ ok: true });
-    }),
   );
   await vault().bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))) });
   await vault().setSlackCredentials('maya', credentials);
@@ -77,12 +71,10 @@ async function thread(channelId: string): Promise<AssistantThreadKey> {
   return key;
 }
 
-/** Do it on a prompt suggestion: the call as `assistantTaskCall` makes it, answered, then `assistantTaskStarted`. */
-async function doIt(key: AssistantThreadKey, nonce = crypto.randomUUID()) {
-  const call = await assistantTaskCall(key, nonce, { path: 'runtime.session', input: { projectId: 'crumb', workspaceId: 'w-slot-holds', command: { type: 'prompt', text: 'Fix the slot-hold test' } } });
-  await assistantTaskStarted(env, { key, actor: maya, call });
-  const requestId = `assistant:${await assistantThreadId(key)}:${nonce}`;
-  expect(call.input).toMatchObject({ command: { requestId } });
+/** A prompt sent for Maya, whose answer told her so; its request id. */
+async function sent(key: AssistantThreadKey): Promise<string> {
+  const requestId = assistantTaskRequestId(await assistantThreadId(key), crypto.randomUUID());
+  await (await assistantThread(env, key)).taskStarted(key.principalId, maya, { requestId, projectId: 'crumb', workspaceId: 'w-slot-holds' });
   return requestId;
 }
 
@@ -96,35 +88,31 @@ async function runReads(key: AssistantThreadKey, run: Partial<RuntimeRun> | null
 const ended = (requestId: string, outcome: Extract<AutomationTurnReport, { state: 'ended' }>['outcome']): AutomationTurnReport => ({ projectId: 'crumb', workspaceId: 'w-slot-holds', requestId, state: 'ended', outcome, text: null });
 
 describe('assistant tasks in Slack (A9)', () => {
-  it('posts "started" once, to the asker alone with Share, and the outcome once however often the end is reported', async () => {
+  it('posts the outcome once, to the asker alone with Share, however often the end is reported', async () => {
     const seen = await slack();
     const key = await thread('C0KITCHEN');
     await runReads(key, { state: 'finished', text: 'The slot-hold test passes now.' });
-    const requestId = await doIt(key);
-    expect(seen.replies).toHaveLength(1);
-    expect(seen.replies[0]).toMatchObject({ channel: 'C0KITCHEN', user: 'U0MAYA', threadTs: key.surface === 'slack' ? key.threadTs : '' });
-    expect(seen.replies[0]?.text).toContain('Started');
-    expect(seen.replies[0]?.blocks).toContain('gs.share');
+    const requestId = await sent(key);
     const object = await assistantThread(env, key);
     await object.runTurnChanged({ projectId: 'crumb', workspaceId: 'w-slot-holds', requestId, state: 'running' });
+    expect(seen.replies).toEqual([]);
+    await object.runTurnChanged(ended(requestId, 'finished'));
+    await object.runTurnChanged(ended(requestId, 'finished'));
     expect(seen.replies).toHaveLength(1);
-    await object.runTurnChanged(ended(requestId, 'finished'));
-    await object.runTurnChanged(ended(requestId, 'finished'));
-    expect(seen.replies).toHaveLength(2);
-    expect(seen.replies[1]?.text).toContain('> The slot-hold test passes now.');
-    expect(seen.replies[1]?.blocks).toContain('gs.share');
+    expect(seen.replies[0]).toMatchObject({ channel: 'C0KITCHEN', user: 'U0MAYA', threadTs: key.surface === 'slack' ? key.threadTs : '' });
+    expect(seen.replies[0]?.text).toContain('> The slot-hold test passes now.');
+    expect(seen.replies[0]?.blocks).toContain('gs.share');
     expect(seen.says).toEqual([]);
   });
 
-  it('in a DM posts a message and replaces it with the outcome', async () => {
+  it('in a DM posts the outcome as a message', async () => {
     const seen = await slack();
     const key = await thread('D0MAYA');
     await runReads(key, { state: 'finished', text: 'Done.' });
-    const requestId = await doIt(key);
-    expect(seen.says).toHaveLength(1);
+    const requestId = await sent(key);
+    expect(seen.says).toEqual([]);
     await (await assistantThread(env, key)).runTurnChanged(ended(requestId, 'finished'));
-    expect(seen.says).toHaveLength(1);
-    expect(seen.updates).toEqual([{ channel: 'D0MAYA', ts: '1764590000.001', text: expect.stringContaining('> Done.') }]);
+    expect(seen.says).toEqual([{ channel: 'D0MAYA', text: expect.stringContaining('> Done.') }]);
     expect(seen.replies).toEqual([]);
   });
 
@@ -139,73 +127,64 @@ describe('assistant tasks in Slack (A9)', () => {
         workspace: 'slot-holds', origin: 'https://staging.crumb.test', kind: 'password', purpose: 'Sign in to staging', expiresAt: new Date(Date.now() + 60_000).toISOString(), callId: 'call-1', askedAt: new Date().toISOString(),
       },
     } });
-    const secret = await doIt(key);
+    const secret = await sent(key);
     await (await assistantThread(env, key)).runTurnChanged(ended(secret, 'asked'));
-    const asked = seen.replies[1]?.text ?? '';
+    const asked = seen.replies[0]?.text ?? '';
     expect(asked).toContain(`<${secureUrl}|Open secure input>`);
     expect(asked).toContain('password for https://staging.crumb.test: Sign in to staging');
     expect(asked).not.toContain('question=');
-    expect(seen.replies[1]?.blocks).not.toContain('"input"');
+    expect(seen.replies[0]?.blocks).not.toContain('"input"');
 
     await runReads(key, { state: 'waiting', question: { id: 'q-which', conversationId: 'c-main', kind: 'ask', prompt: 'Which branch?', choices: ['main', 'next'], answer: null } });
-    const plain = await doIt(key);
+    const plain = await sent(key);
     await (await assistantThread(env, key)).runTurnChanged(ended(plain, 'asked'));
-    const card = seen.replies[3]?.text ?? '';
+    const card = seen.replies[1]?.text ?? '';
     expect(card).toContain('The agent asks: Which branch?');
     expect(card).toContain('question=q-which');
     expect(card).not.toContain('secure-input');
-    expect(seen.replies[3]?.blocks).not.toContain('"input"');
+    expect(seen.replies[1]?.blocks).not.toContain('"input"');
   });
 
   it('reports a failed run with why', async () => {
     const seen = await slack();
     const key = await thread('C0KITCHEN');
     await runReads(key, { state: 'failed', text: 'The model provider refused the request' });
-    const requestId = await doIt(key);
+    const requestId = await sent(key);
     await (await assistantThread(env, key)).runTurnChanged(ended(requestId, 'failed'));
-    expect(seen.replies.map((reply) => reply.text)).toEqual([expect.stringContaining('Started'), expect.stringContaining('The agent\'s turn failed: The model provider refused the request.')]);
+    expect(seen.replies.map((reply) => reply.text)).toEqual([expect.stringContaining('The agent\'s turn failed: The model provider refused the request.')]);
   });
 
   it('after a restart, posts what is owed once: an end reported again, or one reported before the start was recorded', async () => {
     const seen = await slack();
     const key = await thread('C0KITCHEN');
     await runReads(key, { state: 'finished', text: 'Done.' });
-    const first = await doIt(key);
+    const first = await sent(key);
     await (await assistantThread(env, key)).runTurnChanged(ended(first, 'finished'));
-    // The end arrives before Do it's start is recorded: it waits for the start, and both post once.
+    // The end arrives before the answer that says it was sent is posted: it waits for that.
     const nonce = crypto.randomUUID();
-    const second = `assistant:${await assistantThreadId(key)}:${nonce}`;
+    const second = assistantTaskRequestId(await assistantThreadId(key), nonce);
     await (await assistantThread(env, key)).runTurnChanged(ended(second, 'finished'));
-    expect(seen.replies).toHaveLength(2);
+    expect(seen.replies).toHaveLength(1);
     await runInDurableObject(await threadObject(key), async (_instance, state) => {
       // A new instance on the same storage is the object after a reset: nothing in memory survives.
       const restarted = new AssistantThreadDO(state, env);
       restarted.readTaskRun = async (_actor, task) => ({ conversationId: 'c-main', requestId: task.requestId, state: 'finished', text: 'Done again.', question: null });
       await restarted.runTurnChanged(ended(first, 'finished'));
-      expect(seen.replies).toHaveLength(2);
+      expect(seen.replies).toHaveLength(1);
       await restarted.taskStarted(key.principalId, maya, { requestId: second, projectId: 'crumb', workspaceId: 'w-slot-holds' });
       await restarted.runTurnChanged(ended(second, 'finished'));
     });
-    expect(seen.replies.map((reply) => reply.text)).toEqual([
-      expect.stringContaining('Started'), expect.stringContaining('> Done.'), expect.stringContaining('Started'), expect.stringContaining('> Done again.'),
-    ]);
+    expect(seen.replies.map((reply) => reply.text)).toEqual([expect.stringContaining('> Done.'), expect.stringContaining('> Done again.')]);
   });
 
   it.each([
     { path: 'runtime.session', input: { projectId: 'crumb', workspaceId: 'w-slot-holds', command: { type: 'prompt', text: 'Fix the slot-hold test' } } },
     { path: 'runtime.submit', input: { projectId: 'crumb', workspaceId: 'w-slot-holds', text: 'Fix the slot-hold test' } },
-  ])('follows a $path prompt to the main conversation, and leaves one to another conversation unwatched, with no "Started"', async ({ path, input }) => {
-    const seen = await slack();
-    const key = await thread('C0KITCHEN');
-    const side = { path, input: { ...input, conversationId: 'c-side' } };
-    expect(await assistantTaskCall(key, crypto.randomUUID(), side)).toEqual(side);
-    await assistantTaskStarted(env, { key, actor: maya, call: side });
-    expect(seen.replies).toEqual([]);
-    const call = await assistantTaskCall(key, 'n1', { path, input });
-    const requestId = `assistant:${await assistantThreadId(key)}:n1`;
-    expect(call.input).toMatchObject(path === 'runtime.submit' ? { requestId } : { command: { requestId } });
-    await assistantTaskStarted(env, { key, actor: maya, call });
-    expect(seen.replies.map((reply) => reply.text)).toEqual([expect.stringContaining('Started')]);
+  ])('knows a $path prompt to the main conversation, and gives it a request id; one to another conversation is not followed', ({ path, input }) => {
+    expect(assistantPrompt({ path, input: { ...input, conversationId: 'c-side' } })).toBeNull();
+    const prompt = assistantPrompt({ path, input });
+    expect(prompt).toMatchObject({ projectId: 'crumb', workspaceId: 'w-slot-holds' });
+    expect(prompt?.as('r1').input).toMatchObject(path === 'runtime.submit' ? { requestId: 'r1' } : { command: { requestId: 'r1' } });
   });
 
   it('posts nothing for a report to an MCP thread', async () => {

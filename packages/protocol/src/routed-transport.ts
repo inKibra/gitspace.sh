@@ -67,7 +67,7 @@ export function tagRpcProcedures(fetch: typeof globalThis.fetch): typeof globalT
  */
 export function longRpcTimeoutMs(path: string): number | null {
   if (path === 'project.create' || path === 'workspace.create' || path === 'workspace.retryCreate' || path === 'machine.createSandbox' ||
-      path === 'machine.resume' || path === 'machine.sleep' || path === 'machine.destroy' || path === 'machine.remove' || path === 'environment.runChecks' || path === 'environment.runPhase' || path === 'runtime.sync' || path === 'assistant.chat.do' ||
+      path === 'machine.resume' || path === 'machine.sleep' || path === 'machine.destroy' || path === 'machine.remove' || path === 'environment.runChecks' || path === 'environment.runPhase' || path === 'runtime.sync' ||
       (path.startsWith('machine.image.') && path !== 'machine.image.list')) return 300_000;
   if (path === 'speech.clip' || path === 'assistant.ask') return 120_000;
   return null;

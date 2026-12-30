@@ -24,7 +24,7 @@ describe('assistant skills', () => {
   });
 
   test('the five playbooks are seeded', () => {
-    expect(Object.keys(ASSISTANT_SKILLS).sort()).toEqual(['assistant-find-workspace', 'assistant-pull-request', 'assistant-suggest-change', 'assistant-waiting', 'assistant-workspace-status']);
+    expect(Object.keys(ASSISTANT_SKILLS).sort()).toEqual(['assistant-change', 'assistant-find-workspace', 'assistant-pull-request', 'assistant-waiting', 'assistant-workspace-status']);
   });
 
   test('no skill names a tool that is not in the catalog', () => {

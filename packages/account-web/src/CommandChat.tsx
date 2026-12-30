@@ -1,11 +1,11 @@
 // The chat with GitSpace inside Cmd+K (`CommandKModal.tsx`): every exchange the person kept, oldest first, older ones as
-// they scroll up, and what can be done from an answer: open what it links, press a suggestion, start a workspace, delete.
+// they scroll up, and what can be done from an answer: open what it links or changed, start a workspace, delete.
 // ↑ from the field goes into it; there ↑ and ↓ go from one exchange to the next, Tab through its links and buttons, Delete
 // deletes it, and Escape or typing goes back to the field.
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { Button } from '@gitspace/ui';
 import { Plus, Trash01 } from '@untitledui/icons';
-import type { ChatEntry, ChatPlace, ChatSuggestion } from '@gitspace/protocol/assistant-chat';
+import type { ChatChange, ChatEntry, ChatPlace } from '@gitspace/protocol/assistant-chat';
 import { dayLabel, fullTime, shortTime } from './chat/time.js';
 import type { CommandChatState, Writing } from './command-chat.js';
 import { GitSpaceMarkdown } from './GitSpaceMarkdown.js';
@@ -162,7 +162,7 @@ function ChatRow({ entry, writing, last, place, projects, chat, onOpenWorkspace,
         : entry.answer !== null ? <GitSpaceMarkdown>{entry.answer}</GitSpaceMarkdown>
         : <p className="text-body text-muted-foreground">{entry.failure ?? 'GitSpace restarted during this answer, so it was cut off.'}</p>}
     </div>
-    {entry.suggestions.map((suggestion) => <Suggestion key={suggestion.nonce} suggestion={suggestion} onPress={() => chat.press(entry.id, suggestion.nonce)} onOpenWorkspace={onOpenWorkspace} />)}
+    {entry.changes.map((change) => <Change key={change.nonce} change={change} answering={entry.state === 'answering'} onOpenWorkspace={onOpenWorkspace} />)}
     {actions ? <div className="mt-2 flex flex-wrap items-center gap-1.5">
       {elsewhere ? <Button variant="secondary" size="compact" onClick={() => about.kind === 'workspace' ? onOpenWorkspace(about.projectId, about.id) : onOpenProject(about.id)}>Open {about.name}</Button> : null}
       {entry.state === 'failed' ? <Button variant="secondary" size="compact" disabled={chat.busy} onClick={() => onAsk(entry.question)}>Ask again</Button> : null}
@@ -185,22 +185,19 @@ function Unfinished({ writing }: { writing: Writing | undefined }) {
   </>;
 }
 
-function Suggestion({ suggestion, onPress, onOpenWorkspace }: { suggestion: ChatSuggestion; onPress(): Promise<void>; onOpenWorkspace(projectId: string, workspaceId: string): void }) {
-  const [pressing, setPressing] = useState(false);
-  const { state, workspace } = suggestion;
-  // An hour-old page still shows a button the server would refuse.
-  const open = state === 'open' && Date.parse(suggestion.expiresAt) > Date.now();
+/** A change GitSpace made for an answer, and how it went; `answering`: the answer that makes it is still being written. */
+function Change({ change, answering, onOpenWorkspace }: { change: ChatChange; answering: boolean; onOpenWorkspace(projectId: string, workspaceId: string): void }) {
+  const { state, workspace } = change;
   let end: ReactNode;
-  if (open) end = <Button variant="primary" size="compact" loading={pressing} onClick={() => { setPressing(true); void onPress().finally(() => setPressing(false)); }}>Do it</Button>;
-  else if (state === 'confirm' && suggestion.confirmUrl !== null) end = <a href={suggestion.confirmUrl} target="_blank" rel="noopener noreferrer" className="text-caption underline underline-offset-2">Confirm with your passkey</a>;
-  else if (state === 'done') end = workspace === null ? <Said>Done</Said> : <Button variant="secondary" size="compact" onClick={() => onOpenWorkspace(workspace.projectId, workspace.workspaceId)}>Done · open {workspace.name}</Button>;
-  else end = <Said>{state === 'failed' ? 'Not done' : state === 'pressed' ? 'Started' : 'Expired. Ask again for a new one'}</Said>;
-  return <div role="group" aria-label={`Suggestion: ${suggestion.title}`} className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-border bg-surface-2 px-3 py-2">
+  if (state === 'confirm' && change.confirmUrl !== null) end = <a href={change.confirmUrl} target="_blank" rel="noopener noreferrer" className="text-caption underline underline-offset-2">Confirm with your passkey</a>;
+  else if (state === 'done' && workspace !== null) end = <Button variant="secondary" size="compact" onClick={() => onOpenWorkspace(workspace.projectId, workspace.workspaceId)}>Done · open {workspace.name}</Button>;
+  else end = <span className="text-caption text-muted-foreground">{state === 'done' ? 'Done' : state === 'making' ? answering ? 'Doing it…' : 'GitSpace restarted here. Check whether it was done.' : 'Not done'}</span>;
+  return <div role="group" aria-label={`Change: ${change.title}`} className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-border bg-surface-2 px-3 py-2">
     <div className="min-w-0 flex-1 basis-56">
-      <p className="text-body font-medium text-foreground">{suggestion.title}</p>
-      <p className="text-caption text-muted-foreground">{suggestion.why}</p>
-      {suggestion.detail !== null ? <p className="mt-1 line-clamp-4 whitespace-pre-wrap border-l-2 border-border pl-2 text-caption text-foreground [overflow-wrap:anywhere]">{suggestion.detail}</p> : null}
-      {suggestion.reason !== null ? <p role="alert" className="mt-1 text-caption text-destructive">{suggestion.reason}</p> : null}
+      <p className="text-body font-medium text-foreground">{change.title}</p>
+      <p className="text-caption text-muted-foreground">{change.why}</p>
+      {change.detail !== null ? <p className="mt-1 line-clamp-4 whitespace-pre-wrap border-l-2 border-border pl-2 text-caption text-foreground [overflow-wrap:anywhere]">{change.detail}</p> : null}
+      {change.reason !== null ? <p role="alert" className="mt-1 text-caption text-destructive">{change.reason}</p> : null}
     </div>
     {end}
   </div>;

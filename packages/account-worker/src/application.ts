@@ -3131,7 +3131,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Tells the Slack user a confirmation the assistant asked for them (`slackDeviceId`) how its confirmed run ended: in
-   * the Slack thread its Do it click came from, else in their direct messages with the bot; nothing for a confirmation
+   * the Slack thread it was asked for in, else in their direct messages with the bot; nothing for a confirmation
    * another client asked for, or one still running. */
   async slackConfirmationSettled(id: string): Promise<void> {
     const settled = this.confirmations.settled(id, Date.now());
@@ -4128,19 +4128,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   slackClaim(eventId: string, channel: string, ts: string) { return this.slack.claim(eventId, channel, ts); }
   /** The conversation a message was sent in, read from Slack for its answer and not stored. */
   slackConversation(input: { channel: string; threadTs: string | null; ts: string; includeCurrent?: boolean }) { return this.slack.conversation(input); }
-  /** A Do it button's signed value for suggestion `nonce` in the asker's thread, until `expiresAt`; null when it cannot
-   * be signed or is past Slack's limit (the suggestion is then shown without a button). */
-  slackActionValue(input: { teamId: string; channelId: string; threadTs: string; principalId: string; slackUserId: string; nonce: string; tool: string; argumentsJson: string; expiresAt: number }) {
-    return this.slack.actionValue({ v: 1, team: input.teamId, channel: input.channelId, threadTs: input.threadTs, asker: input.principalId, user: input.slackUserId, nonce: input.nonce, exp: input.expiresAt });
-  }
-  slackVerifyAction(value: string) { return this.slack.verifyAction(value); }
   slackLinkOfferUrl(teamId: string, slackUserId: string) { return this.slack.linkOfferUrl(teamId, slackUserId); }
   slackShare(input: { channel: string; threadTs: string; slackUserId: string; text: string }) { return this.slack.share(input); }
-  slackAnnounce(input: { channel: string; threadTs: string; text: string }) { return this.slack.announce(input); }
   slackReact(input: { channel: string; timestamp: string; name: string; remove?: boolean }) { return this.slack.react(input); }
   slackRememberConfirmation(input: { confirmationId: string; channel: string; threadTs: string; slackUserId: string; ephemeral: boolean; expiresAt: number }) { this.slack.rememberConfirmation(input); }
-  /** Replaces the text of a message the bot posted. */
-  slackUpdate(input: { channel: string; ts: string; text: string }) { return this.slack.update(input); }
   /** Sets an assistant thread's status, suggested prompts or title in Slack's Agents & AI Apps surface. */
   slackAssistantThread(method: 'setStatus' | 'setSuggestedPrompts' | 'setTitle', input: { channel: string; threadTs: string; fields: Readonly<Record<string, string>> }) { return this.slack.assistantThread(method, input); }
   /** The projects whose updates a Slack channel receives (the assistant's channel default). */

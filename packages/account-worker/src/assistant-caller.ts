@@ -34,7 +34,7 @@ const MAX_CALLS = 32;
 type Admitted = { status: 'ok'; caller: Caller } | { status: 'refused'; code: string; message: string };
 
 /** The caller `actor`'s calls run as. A Slack user is read for as the active person they are mapped to by a link or
- * by their confirmed email; a change (`writes`, a Do it) needs a link that person confirmed in GitSpace. A device must
+ * by their confirmed email; a change (`writes`) needs a link that person confirmed in GitSpace. A device must
  * still be granted. The calls are then checked with `deviceRefusal`. */
 export async function assistantCaller(env: Env, actor: AssistantActor, writes: boolean): Promise<Admitted> {
   if (actor.surface !== 'slack') {

@@ -13,7 +13,7 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_EVENTS, SLACK_ASSISTANT_VIEW_SCOPES, SLACK_CHANNEL_EVENTS } from '@gitspace/protocol/slack';
 import { needsYouFor } from '../src/account-needs-you-rpc.js';
 import { assistantThread, type AssistantThreadKey } from '../src/assistant-thread.js';
-import { project, teamModel, threadObject } from './assistant-fixtures.js';
+import { project, teamModel, threadObject, workspace, type AgentReply } from './assistant-fixtures.js';
 import { network } from './network.js';
 
 const API = 'https://slack.com/api';
@@ -116,6 +116,14 @@ const channelMention = (ts: string, text: string, extra: Record<string, unknown>
 const groupMessage = (ts: string, text: string) => ({ type: 'message', channel_type: 'mpim', channel: 'G0GROUP', user: 'U0MAYA', text, ts });
 /** The action ids of a reply's buttons. */
 const actions = (blocks: unknown): string[] => [...JSON.stringify(blocks ?? null).matchAll(/"action_id":"([^"]+)"/gu)].map((match) => match[1] ?? '');
+/** Maya links her Slack account to herself, as she would in GitSpace. */
+async function link(maya: string): Promise<void> {
+  await runInDurableObject(vault(), (_instance, state) => {
+    state.storage.sql.exec("INSERT INTO slack_links(slack_user_id, team_id, team_name, name, principal_id, linked_at) VALUES ('U0MAYA', 'T0CRUMB', 'Crumb & Co', 'maya', ?, ?)", maya, Date.now());
+  });
+}
+const change = (tool: string, args: Record<string, unknown>) => (): AgentReply => ({ calls: [{ name: 'make_change', arguments: { tool, arguments: args, why: 'You asked for it.' } }] });
+const nameOf = async (projectId: string, id: string) => (await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getWorkspace(id))?.name;
 /** Every row of every table of a Durable Object, as JSON. */
 const everything = (state: DurableObjectState) => JSON.stringify(state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%'").toArray()
   .map((table) => state.storage.sql.exec(`SELECT * FROM "${table.name}"`).toArray()));
@@ -196,6 +204,65 @@ describe('@GitSpace in direct messages, channels and group DMs (A5)', () => {
     expect(refused.posts[0]).toMatchObject({ channel: 'C0KITCHEN', threadTs: '321.1', text: 'I could not read this channel.' });
     expect(refused.replies).toEqual([]);
     expect(again.agent[0]).toContain('GitSpace could not read its messages (Slack said not_in_channel)');
+  });
+
+  it('makes what a linked person asks for once and as them, and says so under its answer for everyone', async () => {
+    const { maya, theo, email, signingSecret } = await setUp();
+    const seen = slackApi({ email, granted: ALL_SCOPES });
+    await install(theo);
+    await link(maya);
+    const { projectId } = await project(maya);
+    const oven = await workspace(projectId, 'oven');
+    const model = await teamModel('other', [change('gitspace_workspace_rename', { workspaceId: oven, name: 'deck-oven' }), () => ({ text: 'It has the better name now.' })]);
+    await deliver(signingSecret, 'Ev1', channelMention('325.1', 'call the oven workspace deck-oven'));
+    await deliver(signingSecret, 'Ev1', channelMention('325.1', 'call the oven workspace deck-oven'));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 20_000 });
+    expect(seen.posts[0]).toMatchObject({ channel: 'C0KITCHEN', threadTs: '325.1', text: expect.stringMatching(/^It has the better name now\.\n\nDone: /u) });
+    expect(actions(seen.posts[0]?.blocks)).toEqual([]);
+    expect(seen.replies).toEqual([]);
+    expect(await nameOf(projectId, oven)).toBe('deck-oven');
+    expect(model.agent).toHaveLength(2);
+  });
+
+  it('gives the passkey link of a change that needs one to its asker alone, and has not made it', async () => {
+    const { maya, theo, email, signingSecret } = await setUp();
+    const seen = slackApi({ email, granted: ALL_SCOPES });
+    await install(theo);
+    await link(maya);
+    const { projectId, name, revision } = await project(maya);
+    await teamModel('other', [change('gitspace_project_archive', { projectId, expectedRevision: revision }), () => ({ text: 'It waits for you.' })]);
+    await deliver(signingSecret, 'Ev1', channelMention('326.1', `archive ${name}`));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 20_000 });
+    expect(seen.posts[0]?.text).toBe(`It waits for you.\n\nArchive project ${name} waits for <@U0MAYA>'s passkey.`);
+    expect(seen.replies).toEqual([expect.objectContaining({ channel: 'C0KITCHEN', user: 'U0MAYA', text: expect.stringContaining('|confirm it in GitSpace>') })]);
+    expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'active' });
+  });
+
+  it('changes nothing for somebody known only by their email, and offers them the link that lets it', async () => {
+    const { maya, theo, email, signingSecret } = await setUp();
+    const seen = slackApi({ email, granted: ALL_SCOPES });
+    await install(theo);
+    const { projectId } = await project(maya);
+    const oven = await workspace(projectId, 'oven');
+    await teamModel('other', [change('gitspace_workspace_rename', { workspaceId: oven, name: 'deck-oven' }), () => ({ text: 'I could not rename it.' })]);
+    await deliver(signingSecret, 'Ev1', channelMention('327.1', 'call the oven workspace deck-oven'));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 20_000 });
+    expect(seen.posts[0]?.text).toContain('Not done: ');
+    expect(seen.replies.map((reply) => reply.text)).toEqual([expect.stringContaining('|Link yours once>')]);
+    expect(await nameOf(projectId, oven)).toBe('oven');
+  });
+
+  it('answers an app that posts as a person who linked their account, and no other bot', async () => {
+    const { maya, theo, email, signingSecret } = await setUp();
+    const seen = slackApi({ email, granted: ALL_SCOPES });
+    await install(theo);
+    await teamModel('waiting', []);
+    await link(maya);
+    await deliver(signingSecret, 'Ev1', dm('328.1', 'anything waiting on me?', { bot_id: 'B0CRUMB', user: 'U0ROBOT' }));
+    await deliver(signingSecret, 'Ev2', dm('328.2', 'anything waiting on me?', { bot_id: 'B0CRUMB' }));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
+    const taken = await runInDurableObject(vault(), (_instance, state) => state.storage.sql.exec<{ key: string }>("SELECT key FROM slack_seen WHERE key LIKE 'message:%' ORDER BY key").toArray().map((row) => row.key));
+    expect(taken).toEqual(['message:D0MAYA:328.2']);
   });
 
   it('answers a retried delivery once, and a group DM message only when it mentions the bot, once with its app_mention', async () => {

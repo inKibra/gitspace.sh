@@ -150,7 +150,7 @@ const PreviewReply = z.object({ image: z.string().max(600_000).nullable(), reaso
 const NO_CHROME = 'No Chrome is paired with this team. Ask the user to pair one in Settings › Browsers.';
 const UNCONFIRMED = 'A Chrome is paired with this team but its fingerprint is not confirmed yet. Ask the user to confirm it in Settings › Browsers.';
 const APPROVE_HINT = 'Ask the user to approve one in Settings › Browsers or in this workspace’s Browser tab.';
-const USE_HINT = 'Ask that Chrome’s owner to hold this workspace, or a Lead, Owner or Admin to approve a team Chrome for this project in Settings › Browsers.';
+const USE_HINT = 'Ask that Chrome’s owner to take this workspace’s handle and send the message themselves, or a Lead, Owner or Admin to approve a team Chrome for this project in Settings › Browsers.';
 /** Where a script's CDP connection reaches the relay object, from the browser session's sandbox binding only. */
 export const BROWSER_SCRIPT_PATH = '/browser-relay/script/';
 /** Every Chrome extension socket. Its attachment holds the socket's whole pairing state, so the relay hibernates between frames. */

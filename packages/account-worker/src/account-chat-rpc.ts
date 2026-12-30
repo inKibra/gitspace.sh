@@ -5,12 +5,10 @@ import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext, VerifiedDevice } from '@gitspace/protocol';
 import { CHAT_QUESTION_MAX, type ChatEntry } from '@gitspace/protocol/assistant-chat';
 import {
-  askChatContract, clearChatContract, deleteChatEntryContract, doChatSuggestionContract, followChatContract, readChatContract, searchChatContract, startedFromChatContract,
+  askChatContract, clearChatContract, deleteChatEntryContract, followChatContract, readChatContract, searchChatContract, startedFromChatContract,
 } from '@gitspace/protocol/rpc-contract';
 import { accountObject } from './account-objects.js';
 import { chatEntry, chatExcerpt, chatObject, chatPlaces, ChatWrittenSchema, type ChatPlaces, type ChatRow } from './assistant-chat.js';
-import { makeSuggestion, suggestionCall } from './assistant-suggestions.js';
-import { assistantPrompt } from './assistant-tasks.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 
@@ -73,19 +71,6 @@ export function chatCloudProcedures(env: Env, viewer: ProjectViewer, currentDevi
       yield ok({ type: 'entry', entry: await shown(await chat.chatEntry(principalId, input.id)) });
     } catch (error) { yield err(errors.OperationFailed({ operation: 'read the answer', message: message(error) })); }
   });
-  const press = server.implement(doChatSuggestionContract).handler(async ({ input, errors }) => {
-    try {
-      const { chat, deviceId } = await own();
-      const kept = await acrossRelease(() => chat.chatTake(principalId, input.id, input.nonce));
-      const settle = async (outcome: Parameters<typeof chat.chatSettle>[3]) => ok(await shown(await chat.chatSettle(principalId, input.id, input.nonce, outcome)));
-      const call = suggestionCall(kept.tool, kept.argsJson);
-      if (call === null) return await settle({ state: 'failed', reason: 'Its arguments no longer match the change' });
-      const outcome = await makeSuggestion(env, { surface: 'web', deviceId }, call);
-      if (outcome.status === 'confirm') return await settle({ state: 'confirm', confirmUrl: outcome.confirmation.url });
-      if (outcome.status !== 'done') return await settle({ state: 'failed', reason: outcome.reason });
-      return await settle({ state: 'done', workspace: outcome.workspace ?? assistantPrompt(call) });
-    } catch (error) { return err(errors.OperationFailed({ operation: 'make the change', message: message(error) })); }
-  });
   const started = server.implement(startedFromChatContract).handler(async ({ input, errors }) => {
     try {
       const { chat } = await own();
@@ -106,5 +91,5 @@ export function chatCloudProcedures(env: Env, viewer: ProjectViewer, currentDevi
       return ok({});
     } catch (error) { return err(errors.OperationFailed({ operation: 'delete your chat', message: message(error) })); }
   });
-  return { read, search, ask, follow, do: press, started, delete: remove, clear };
+  return { read, search, ask, follow, started, delete: remove, clear };
 }

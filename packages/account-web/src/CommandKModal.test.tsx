@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SidebarProject } from './AppSidebar.js';
-import type { ChatEntry, ChatEvent, ChatPlace, ChatSuggestion } from '@gitspace/protocol/assistant-chat';
+import type { ChatChange, ChatEntry, ChatEvent, ChatPlace } from '@gitspace/protocol/assistant-chat';
 import type { WorkspaceFound } from '@gitspace/protocol/workspace-search';
 import { workspaceFrom, type ChatClient } from './command-chat.js';
 import { CommandKModal, matchScore, type CommandKModalProps } from './CommandKModal.js';
@@ -99,7 +99,7 @@ describe('CommandKModal', () => {
 describe('the chat with GitSpace in Cmd+K', () => {
   const said = (n: number, more: Partial<ChatEntry> = {}): ChatEntry => ({
     id: `e${n}`, askedAt: new Date(Date.UTC(2026, 11, 20, 10, n)).toISOString(), question: `Question ${n}`, state: 'answered', answer: `Answer ${n}`, failure: null,
-    about: null, projectId: 'proj-rb', workspace: null, suggestions: [], ...more,
+    about: null, projectId: 'proj-rb', workspace: null, changes: [], ...more,
   });
   /** GitSpace's side of the chat: it outlives a page, and answers when the test says so. */
   function gitspace(entries: ChatEntry[]) {
@@ -133,14 +133,12 @@ describe('the chat with GitSpace in Cmd+K', () => {
           wake = Promise.withResolvers<void>();
         }
       },
-      press: vi.fn(async (id: string) => said(1, { id, suggestions: [{ ...RENAME, state: 'done', workspace: { projectId: 'proj-rb', workspaceId: 'ws-859', name: 'Orders' } }] })),
       delete: vi.fn(async (id: string) => { entries.splice(entries.findIndex((entry) => entry.id === id), 1); }),
       clear: vi.fn(async () => { entries.length = 0; }),
     };
     const tell = (event: ChatEvent) => act(async () => { send?.(event); });
     return { client, asked, send: tell, finish: (answer: string) => tell({ type: 'entry', entry: said(entries.length, { ...entries.at(-1), state: 'answered', answer }) }) };
   }
-  const RENAME: ChatSuggestion = { nonce: 'n1', title: 'Rename the workspace', why: 'It says what it is.', detail: null, expiresAt: new Date(Date.now() + 900_000).toISOString(), state: 'open', reason: null, confirmUrl: null, workspace: null };
 
   async function show(client: ChatClient, props: Partial<CommandKModalProps> = {}) {
     await act(async () => root.render(<CommandKModal open onClose={() => undefined} projects={PROJECTS} currentProjectId="proj-rb" currentWorkspaceId="ws-859" onSelectProject={() => undefined} onSelectWorkspace={() => undefined} client={client} {...props} />));
@@ -282,15 +280,21 @@ describe('the chat with GitSpace in Cmd+K', () => {
     expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith('proj-gs', 'ws-sync');
   });
 
-  it('makes a suggested change only when it is pressed, and offers none that expired', async () => {
-    const { client } = gitspace([said(1, { suggestions: [RENAME] }), said(2, { suggestions: [{ ...RENAME, nonce: 'n2', state: 'expired' }] })]);
-    await press(await show(client), 'Tab');
-    expect([...container.querySelectorAll('button')].filter((candidate) => candidate.textContent === 'Do it')).toHaveLength(1);
-    expect(container.textContent).toContain('Expired. Ask again for a new one');
-    expect(client.press).not.toHaveBeenCalled();
-    await click('Do it');
-    expect(client.press).toHaveBeenCalledExactlyOnceWith('e1', 'n1');
-    expect(button('Done · open Orders')).toBeDefined();
+  it('shows what an answer changed and how it went, and asks for nothing more', async () => {
+    const rename = (state: ChatChange['state'], more: Partial<ChatChange> = {}): ChatChange => ({ nonce: state, title: 'Rename the workspace', why: 'It says what it is.', detail: null, state, reason: null, confirmUrl: null, workspace: null, ...more });
+    const { client } = gitspace([
+      said(1, { changes: [rename('done', { workspace: { projectId: 'proj-rb', workspaceId: 'ws-859', name: 'Orders' } }), rename('confirm', { confirmUrl: 'https://crumb.example/confirm/1' })] }),
+      said(2, { changes: [rename('failed', { reason: 'Somebody else renamed it' }), rename('expired')] }),
+      said(3, { state: 'failed', answer: null, changes: [rename('making')] }),
+    ]);
+    const onSelectWorkspace = vi.fn();
+    await press(await show(client, { onSelectWorkspace }), 'Tab');
+    const text = container.textContent ?? '';
+    for (const words of ['Somebody else renamed it', 'Not done', 'GitSpace restarted here. Check whether it was done.']) expect(text).toContain(words);
+    expect([...container.querySelectorAll('a')].find((link) => link.textContent === 'Confirm with your passkey')?.href).toBe('https://crumb.example/confirm/1');
+    expect(button('Do it')).toBeUndefined();
+    await click('Done · open Orders');
+    expect(onSelectWorkspace).toHaveBeenCalledWith('proj-rb', 'ws-859');
   });
 
   it('starts a workspace from an answer in its project, or asks which when it is about none', async () => {

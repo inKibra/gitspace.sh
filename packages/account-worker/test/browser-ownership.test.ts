@@ -133,15 +133,22 @@ test('unpairing a Chrome drops every project’s approvals of it and the default
   expect(await stored('second')).toMatchObject({ defaultPairingId: null, approvals: [] });
 }));
 
-test('a person’s Chrome runs a workspace’s steps only while its owner starts the turn or holds the workspace, and says why not otherwise', () => fixture(async ({ relay, chrome, approve }) => {
+test('a person’s Chrome runs a workspace’s steps only in a turn they alone wrote in while they hold it, and says why not otherwise', () => fixture(async ({ relay, chrome, approve }) => {
   const own = await chrome('brad', brad);
   expect(await approve('project', brad, false, [own.pairingId])).toMatchObject({ ok: true });
-  const elsewhere: BrowserUse = { actor: 'theo', holders: ['theo'] };
-  await expect(relay.placement('project', own.pairingId, elsewhere)).rejects.toThrow(`"Chrome ${own.pairingId.slice(0, 8)}" is Brad’s Chrome, used only while Brad holds this workspace`);
-  expect((await relay.projectSettings('project', elsewhere)).browsers).toContainEqual(expect.objectContaining({ pairingId: own.pairingId, owner: { principalId: 'brad', name: 'Brad' }, unavailable: expect.stringContaining('used only while Brad holds this workspace') }));
-  // Brad holding the workspace with Theo, or starting the turn himself, lets it run.
-  expect(await relay.placement('project', undefined, { actor: 'theo', holders: ['theo', 'brad'] })).toMatchObject({ kind: 'account-relay', pairingId: own.pairingId });
+  const only = `"Chrome ${own.pairingId.slice(0, 8)}" is Brad’s Chrome, used only when Brad holds this workspace and asks for it`;
+  // Theo holds it alone; Theo holds it with Brad; Brad asks in a workspace only Theo holds.
+  for (const use of [{ actor: 'theo', holders: ['theo'] }, { actor: 'theo', holders: ['theo', 'brad'] }, { actor: 'brad', holders: ['theo'] }] satisfies BrowserUse[]) {
+    await expect(relay.placement('project', own.pairingId, use)).rejects.toThrow(only);
+    expect((await relay.projectSettings('project', use)).browsers).toContainEqual(expect.objectContaining({ pairingId: own.pairingId, owner: { principalId: 'brad', name: 'Brad' }, unavailable: only }));
+  }
+  const bradsTurn: BrowserUse = { actor: 'brad', holders: ['theo', 'brad'] };
+  expect(await relay.placement('project', undefined, bradsTurn)).toMatchObject({ kind: 'account-relay', pairingId: own.pairingId });
   expect(await relay.placement('project', undefined, { actor: 'brad', holders: [] })).toMatchObject({ kind: 'account-relay', pairingId: own.pairingId });
+  // Theo steers Brad's turn: it takes a new message of Brad's.
+  await expect(relay.placement('project', own.pairingId, { ...bradsTurn, othersWrote: true })).rejects.toThrow('it takes a new message of Brad’s');
+  // The Browser tab shows it as one the holders' turns can use, whoever holds longest.
+  expect((await relay.projectSettings('project', { actor: 'theo', holders: ['theo', 'brad'], noTurn: true })).browsers).toContainEqual(expect.objectContaining({ pairingId: own.pairingId, unavailable: null }));
 }));
 
 test('an automation’s or a bot’s turn gets team Chromes only', () => fixture(async ({ relay, chrome, approve }) => {

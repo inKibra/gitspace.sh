@@ -794,7 +794,7 @@ const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
   'github.uninstalled.dismiss': true, 'github.removed.clear': true, 'github.person.set': true,
   'storageIncidents.resume': true, 'storageIncidents.pause': true, 'storageIncidents.inspect': true,
   'chatter.fileIssue': true,
-  // Approved scripts: a decision is the person's, never the assistant's Do it, which shows a title and not the script.
+  // Approved scripts: a decision is the person's, never the assistant's, which would decide without them reading the script.
   'scripts.approve': true, 'scripts.decline': true, 'scripts.requestChanges': true, 'scripts.forward': true, 'scripts.revoke': true,
   // Opening a file a script runs says the person read it, and a request or an answer about one is in their name.
   'scripts.openFile': true, 'scripts.ask': true, 'scripts.answer': true,

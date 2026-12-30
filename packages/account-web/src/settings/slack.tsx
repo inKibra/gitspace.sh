@@ -99,7 +99,7 @@ export function SlackPage({ heading, projects }: Pick<SettingsPageProps, 'projec
         </Row>)}</Rows> : <EmptyState title={project === null ? 'No channels yet.' : `No channels for ${projectName(project)} yet.`} description="Add a channel to start posting to it." />}
         {listed.length > shown.length || (all && listed.length > CHANNELS_SHOWN) ? <div><Button variant="ghost" size="compact" aria-expanded={all} onClick={() => setAll((now) => !now)}>{all ? 'Show fewer' : `Show all ${listed.length} channels`}</Button></div> : null}
       </Section>
-      <Section title="The app" description="One bot for the team. It answers with what the person asking can see in GitSpace. A change it suggests is made only when a teammate linked to Slack presses Do it, as that person.">
+      <Section title="The app" description="One bot for the team. It answers with what the person asking can see in GitSpace, and makes the changes they ask for as that person, once they linked their Slack account.">
         <Rows label="The app">
           <Row title="GitSpace for Slack" description={`${teamName} · installed by ${installedBy} on ${dateText(installedAt)}. ${update ? 'Update it to use everything below.' : 'Answers mentions and direct messages.'}`}>
             <Button variant="tertiary" size="compact" onClick={() => setFlow({ kind: 'disconnect' })}>Disconnect…</Button>

@@ -2198,10 +2198,6 @@ export const askChatContract = gitspaceRpc.procedure()
 export const followChatContract = gitspaceRpc.procedure()
   .input(wire.object({ id: wire.string })).output(ChatEventCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed }).subscription();
-/** Makes the change an answer suggested, once, as the caller: its own policy, passkey and audit row apply. */
-export const doChatSuggestionContract = gitspaceRpc.procedure()
-  .input(wire.object({ id: wire.string, nonce: wire.string })).output(ChatEntryCodec)
-  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 /** Notes the workspace the caller started from an answer, which then points there. */
 export const startedFromChatContract = gitspaceRpc.procedure()
   .input(wire.object({ id: wire.string, projectId: wire.string, workspaceId: wire.string })).output(ChatEntryCodec)
@@ -5529,7 +5525,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   assistant: {
     ask: assistantAskContract,
     chat: {
-      read: readChatContract, search: searchChatContract, ask: askChatContract, follow: followChatContract, do: doChatSuggestionContract,
+      read: readChatContract, search: searchChatContract, ask: askChatContract, follow: followChatContract,
       started: startedFromChatContract, delete: deleteChatEntryContract, clear: clearChatContract,
     },
   },

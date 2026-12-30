@@ -7,7 +7,7 @@ icon: message-square
 
 # Slack
 
-The GitSpace app for Slack posts project updates to the channels you choose, and answers mentions and direct messages with what the asker can see in GitSpace. It changes something only when the asker presses **Do it** on a change it suggests.
+The GitSpace app for Slack posts project updates to the channels you choose, and answers mentions and direct messages with what the asker can see in GitSpace. Asked for a change, it makes it as the asker.
 
 Each team has its own Slack app, created in your Slack workspace from GitSpace's manifest. GitSpace keeps no shared Slack app.
 
@@ -63,7 +63,7 @@ Slack sends channel messages only to an app whose manifest subscribes to `messag
 - you linked your Slack account to yourself in GitSpace; or
 - your Slack account's confirmed email is your email in GitSpace.
 
-An email match lets @GitSpace answer you, but **Do it** needs a link you made yourself.
+An email match lets @GitSpace answer you. To [change something](#ask-for-a-change), it needs a link you made yourself.
 
 When @GitSpace doesn't know you, its reply includes a one-time link that works for 10 minutes. Open it in a browser signed in to GitSpace. **Settings › Profile** asks **Link @name to you?** and explains what the link allows. Choose **Link**. Opening a link someone forwarded to you links nothing until you confirm it yourself.
 
@@ -77,21 +77,22 @@ Your links are listed under **Slack** on **Settings › Profile**. **Unlink** st
 
 Answers only include what you can see in GitSpace: your projects and workspaces, and what is waiting on you. When it answers, @GitSpace reads the thread you asked in (up to 30 messages) or the 15 messages before your question, as context for that one answer.
 
-Questions about what is waiting on you, how a workspace or project is going, or an overview of your projects are answered from GitSpace's records. Lists show 10 lines, then how many more there are. Any other question goes to the [assistant](/assistant), which reads GitSpace as you and may suggest changes.
+Questions about what is waiting on you, how a workspace or project is going, or an overview of your projects are answered from GitSpace's records. Lists show 10 lines, then how many more there are. Any other question goes to the [assistant](/assistant), which reads GitSpace as you.
 
-## Do it
+## Ask for a change
 
-When the assistant finds a change that answers your question, such as sending a prompt to a workspace, the answer shows it with a one-sentence reason and a **Do it** button.
+Ask @GitSpace to do something, such as "review PR 214" or "tell the checkout workspace to use the new prices", and it does it. There is nothing to confirm.
 
-- In a direct message only you can press it. In a channel or group DM any teammate can, from a Slack account they linked themselves.
-- It runs as the person who pressed it, with their role. The audit log records it as made through GitSpace in Slack.
-- A suggestion lasts 15 minutes and works once. A press GitSpace refuses, because that teammate isn't allowed to make the change, leaves it open for someone who is.
-- A change that needs your passkey (archiving, deleting, changing a base branch) asks you to confirm it in GitSpace by a time it names. The thread then says how it went.
+- It runs as you, with your role, and needs a Slack account you linked yourself. The audit log records it as made through GitSpace in Slack.
+- The reply says what was done, with a link. If it couldn't be done, it says why.
+- A pull request that already has a workspace isn't given a second one: GitSpace uses the one there is.
+- A change that needs your passkey (archiving, deleting, changing a base branch) waits: GitSpace sends you alone the link to confirm it. The thread then says how it went.
+- You can point at someone else's message: "do what Sam asked". What others write changes nothing by itself.
 
-On success the message reads **Done:** and the change. A refusal or failure says why.
+**An app that posts as you,** such as an AI assistant connected to your Slack account, counts as you once you linked that account. Posts of any other bot are ignored.
 
-A prompt sent to a workspace goes to its main conversation. The thread says **Started** with a link to the workspace, then posts the reply, a failure, or the link where a person must answer.
+A message to a workspace goes to its main conversation. When the agent's turn ends, @GitSpace tells you its reply, a failure, or the link where a person must answer. In a channel only you see that, with **Share to channel**.
 
-@GitSpace never answers an agent's questions or approves anything for you; you do that in GitSpace. It never puts a secret value in Slack: enter secrets in GitSpace yourself. It doesn't suggest changes that run on a machine.
+@GitSpace never answers an agent's questions or approves anything for you; you do that in GitSpace. It never puts a secret value in Slack: enter secrets in GitSpace yourself. It doesn't make changes that run on a machine.
 
 The assistant needs a model on the inference profile chosen for it, the team's default until then. Without one, it says so and points to **Settings › Inference**.

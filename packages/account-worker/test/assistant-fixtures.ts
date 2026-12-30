@@ -5,7 +5,7 @@ import { env, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { parse, stringify } from 'devalue';
 import { http, HttpResponse } from 'msw';
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { z } from 'zod';
 import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
 import { browser } from './fixtures/passkeys.js';
@@ -46,6 +46,15 @@ export async function project(leadId: string, name = `Crumb ${crypto.randomUUID(
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(active);
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId: leadId, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
   return { projectId, name, revision: active.revision };
+}
+
+/** A workspace of `projectId` named `name`, in the directory. */
+export async function workspace(projectId: string, name: string): Promise<string> {
+  const id = `w-${name}-${crypto.randomUUID()}`;
+  await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).putWorkspace({ id, projectId, kind: 'worktree', name, branch: name, phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putWorkspaceLocation(id, projectId);
+  await vi.waitFor(async () => expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).viewerDirectory({ principalId: env.ACCOUNT_ID, accountRole: 'owner' })).directory.workspaces.map((entry) => entry.id)).toContain(id));
+  return id;
 }
 
 /** `path` called on `/rpc`, signed by the device: the transport's status and its decoded answer. */

@@ -41,7 +41,7 @@ async function answer(asker: TestClient, model: AssistantModel, prompt = 'The qu
   await thread.open(key);
   const tools = createAssistantTools({
     env, actor: { surface: 'mcp', deviceId: asker.deviceId }, principalId: asker.principalId, grant: { capabilities: PROMPTING, scope: { kind: 'user' } },
-    ledger: { recordCall: (principalId, recorded) => thread.recordCall(principalId, recorded), suggest: (principalId, input) => thread.suggest(principalId, input) },
+    ledger: { recordCall: (principalId, recorded) => thread.recordCall(principalId, recorded) },
   });
   const result = await runAssistantAgent({ model, tools, system: assistantInstructions('mcp'), prompt, signal: new AbortController().signal, recordUsage: async (spent) => vault().recordServiceUsage(spent) });
   return { result, thread, key };
@@ -53,7 +53,7 @@ describe('the assistant\'s agent (A4)', () => {
     const spentBefore = (await vault().serviceUsage('default', 1)).filter((row) => row.service === 'assistant').reduce((sum, row) => sum + row.requests, 0);
     const { model, contexts } = scripted([() => reply([{ type: 'text', text: 'Nothing is waiting on you.' }], 'stop')]);
     const { result } = await answer(maya, model, 'What GitSpace\'s records say now:\nNothing is waiting on you in GitSpace.\n\nThe question:\nanything for me?');
-    expect(result).toEqual({ status: 'answered', text: 'Nothing is waiting on you.', rounds: 0, suggestions: [] });
+    expect(result).toEqual({ status: 'answered', text: 'Nothing is waiting on you.', rounds: 0, suggestions: [], changes: [] });
     expect(contexts).toHaveLength(1);
     expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual(['find_tools', 'call_tool', 'find_workspaces', 'ask_ghost', 'read_skill', 'find_changes', 'suggest_change']);
     const rows = (await vault().serviceUsage('default', 1)).filter((row) => row.service === 'assistant');
@@ -75,14 +75,13 @@ describe('the assistant\'s agent (A4)', () => {
     ]);
     const { result, key } = await answer(maya, model);
     const results = toolText(contexts[1]);
-    expect(results[0]).toContain('gitspace_project_archive changes something, so you cannot call it');
-    expect(results[1]).toBe('gitspace_secrets_personal_set carries a secret value, which a suggestion never holds: the asker enters it in GitSpace themselves.');
+    expect(results[0]).toBe('gitspace_project_archive changes something: use suggest_change.');
+    expect(results[1]).toBe('gitspace_secrets_personal_set carries a secret value, which never passes through the assistant: the asker enters it in GitSpace themselves.');
     expect(results[2]).toContain(`Kept for the asker to make themselves: Archive project ${name}.`);
-    expect(result).toMatchObject({ status: 'answered', suggestions: [{ tool: 'gitspace_project_archive', argumentsJson: JSON.stringify({ projectId, expectedRevision: revision }), why: 'It is done.', title: `Archive project ${name}` }] });
+    expect(result).toMatchObject({ status: 'answered', changes: [], suggestions: [{ tool: 'gitspace_project_archive', argumentsJson: JSON.stringify({ projectId, expectedRevision: revision }), why: 'It is done.' }] });
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'active' });
     await runInDurableObject(await threadObject(key), (_instance, state) => {
-      expect(state.storage.sql.exec('SELECT tool, state FROM assistant_suggestions').toArray()).toEqual([{ tool: 'project.archive', state: 'open' }]);
-      for (const table of ['assistant_calls', 'assistant_suggestions']) expect(JSON.stringify(state.storage.sql.exec(`SELECT * FROM ${table}`).toArray())).not.toContain(secret);
+      expect(JSON.stringify(state.storage.sql.exec('SELECT * FROM assistant_calls').toArray())).not.toContain(secret);
     });
   });
 
@@ -110,11 +109,11 @@ describe('the assistant\'s agent (A4)', () => {
     const maya = await client();
     const { model, contexts } = scripted([() => reply([{ type: 'text', text: 'Still looking.' }, call(crypto.randomUUID(), 'find_tools', { query: 'project' })], 'toolUse')]);
     const { result, thread } = await answer(maya, model);
-    // Six rounds of calls, the request told to answer, and one more after its calls were refused.
+    // Every round of calls, the request told to answer, and one more after its calls were refused.
     expect(contexts).toHaveLength(ASSISTANT_MAX_ROUNDS + 2);
     expect(JSON.stringify(contexts[ASSISTANT_MAX_ROUNDS]?.messages.at(-1))).toContain(`You have used all ${ASSISTANT_MAX_ROUNDS} rounds of tool calls`);
     expect(toolText(contexts.at(-1)).at(-1)).toBe(`No tool calls left: all ${ASSISTANT_MAX_ROUNDS} rounds are used. Answer from what you read.`);
-    expect(result).toEqual({ status: 'answered', text: 'Still looking.', rounds: ASSISTANT_MAX_ROUNDS, suggestions: [] });
+    expect(result).toEqual({ status: 'answered', text: 'Still looking.', rounds: ASSISTANT_MAX_ROUNDS, suggestions: [], changes: [] });
     expect(await thread.calls(maya.principalId)).toHaveLength(ASSISTANT_MAX_ROUNDS);
   });
 
@@ -161,7 +160,7 @@ describe('the assistant\'s agent (A4)', () => {
   it('fails with the model\'s error', async () => {
     const maya = await client();
     const { model } = scripted([() => { throw new Error('The provider is down'); }]);
-    expect((await answer(maya, model)).result).toEqual({ status: 'failed', reason: 'The provider is down', suggestions: [] });
+    expect((await answer(maya, model)).result).toEqual({ status: 'failed', reason: 'The provider is down', suggestions: [], changes: [] });
   });
   it('answers one question at a time in a thread', async () => {
     const maya = await client();
@@ -207,10 +206,7 @@ describe('the assistant\'s agent (A4)', () => {
       actor: { surface: 'slack', teamId: 'T1', slackUserId: 'U1' },
       principalId: env.ACCOUNT_ID,
       grant: { capabilities: ['rpc.read', 'rpc.write', 'session.prompt'], scope: { kind: 'user' } },
-      ledger: {
-        async recordCall() {},
-        async suggest(_p, input) { return { nonce: 'n1', tool: input.tool, argsJson: JSON.stringify(input.args), title: input.title, createdAt: Date.now(), expiresAt: Date.now() + 60_000, state: 'open' as const, confirmationId: null }; },
-      },
+      ledger: { async recordCall() {} },
     });
     const res = await tools.run({ type: 'toolCall', id: 'c1', name: 'find_changes', arguments: { query: 'gitspace_runtime_session' } });
     expect(res.isError).toBe(false);
