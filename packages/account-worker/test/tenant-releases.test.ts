@@ -29,7 +29,6 @@ import {
 } from '@gitspace/protocol/deployment';
 import worker, { TenantReleasesDO, UserRelayDO } from '../src/index.js';
 import * as LiveNotices from '../src/live-notices.js';
-import * as ReleaseWorker from '../src/release-worker.js';
 import { backToDefault, launchHeldRelease } from '../src/application.js';
 import { network } from './network.js';
 import { askLaunch } from './machines.js';
@@ -299,7 +298,7 @@ describe('tenant releases', () => {
     await releases.launch({ sha: input.sha, targets: ['worker', 'frontend'] });
     await releases.certifyOwnLaunch('some-other-version');
     // It starts to answer the platform's probe, which rolls it back: the platform never runs it.
-    const waits = vi.spyOn(ReleaseWorker, 'pause').mockResolvedValue(undefined);
+    const waits = vi.spyOn(scheduler, 'wait').mockResolvedValue(undefined);
     onTestFinished(() => { waits.mockRestore(); });
     await releases.certifyOwnLaunch(input.sha);
     expect(deploymentStatusSchema.parse(await control('deploy.status', {}))).toMatchObject({ launch: { status: 'running', phase: 'launch' }, desired: { frontend: null } });
@@ -668,7 +667,7 @@ describe('tenant releases', () => {
       return HttpResponse.json({ control: { status: 'active' }, deployment: { active: asked > 1 ? RUNNING : 'former' } });
     }));
     // The wait between two questions passes at once; the bound on the machine's wait never does.
-    const waits = vi.spyOn(ReleaseWorker, 'pause').mockImplementation(ms => {
+    const waits = vi.spyOn(scheduler, 'wait').mockImplementation(ms => {
       if (ms !== 10_000) return Promise.resolve();
       waiting.resolve();
       return new Promise(() => {});

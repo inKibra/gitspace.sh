@@ -59,8 +59,7 @@ const RELEASE_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000, 6_000, 6_000];
 /** Waits before a read is repeated on an object that failed by itself. */
 const FAILURE_RETRY_DELAYS_MS = [100, 400, 1_000];
 
-/** Resolves after `ms`. Not `scheduler.wait`: an install on inkibra Cell may lack that global in its Durable Objects. */
-export async function pause(ms: number): Promise<void> {
+async function pause(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, ms);
   await promise;

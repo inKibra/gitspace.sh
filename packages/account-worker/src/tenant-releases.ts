@@ -31,7 +31,7 @@ import { GITSPACE_SOURCE_REPOSITORY } from '@gitspace/protocol/project-authority
 import { notifyBrowsers } from './live-notices.js';
 import { notifyMachines } from './machine-notices.js';
 import { publishedFrontendTreeHash, publishedRelease } from './channel.js';
-import { deployReleaseWorker, pause, restartObjectsForRelease } from './release-worker.js';
+import { deployReleaseWorker, restartObjectsForRelease } from './release-worker.js';
 import { accountHost, accountUpgrades, runningWorkerVersion, type WorkerSwap } from './host.js';
 import { BudgetedDurableObject, WORKER_VERSION } from './storage-quarantine.js';
 import { needsYouChanged } from './needs-you/reader.js';
@@ -364,7 +364,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       const launch = this.latestLaunch();
       const running = launch?.status === 'running' && launch.sha === version && launch.targets.includes('worker');
       if (!running && this.workerLaunch()?.sha !== version) return;
-      if (delayMs > 0) await pause(delayMs);
+      if (delayMs > 0) await scheduler.wait(delayMs);
       const active = await runningWorkerVersion(accountHost(this.env), this.env.ACCOUNT_ID);
       if (active.sha === version) { this.workerRuns(version, await this.inferenceCutover()); return; }
     }
@@ -796,7 +796,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       if (machine.desiredState !== 'removed') currentIds.add(machine.id);
     }
     // A machine whose launch call this version's start cut off reads the outcome here, once (`launchRelease`).
-    if (requestingMachineId !== undefined && this.workerLaunch()?.sha === (WORKER_VERSION ?? null)) await Promise.race([this.ownLaunch, pause(OWN_LAUNCH_WAIT_MS)]);
+    if (requestingMachineId !== undefined && this.workerLaunch()?.sha === (WORKER_VERSION ?? null)) await Promise.race([this.ownLaunch, scheduler.wait(OWN_LAUNCH_WAIT_MS)]);
     // The platform records a Worker as active once it answered with its version. A swap that replaced this object, or
     // whose answer was lost, is known only from there. Of a release that already ran before its launch it says nothing.
     const launched = this.workerLaunch();
