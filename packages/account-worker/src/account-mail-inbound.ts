@@ -26,9 +26,10 @@ export function workspaceMailboxName(accountId: string, projectId: string, works
   return compactObjectName(`${accountId}:${projectId}:${workspaceId}`, `mb.${accountId}.${projectId}.${workspaceId}`);
 }
 
-export function inboundDomainOf(env: Env): string | null {
-  const d = (env as unknown as Record<string, unknown>).INBOUND_MAIL_DOMAIN;
-  return typeof d === 'string' && d.trim() ? d.trim().toLowerCase() : null;
+/** The domains workspaces receive mail at, as `INBOUND_MAIL_DOMAIN` lists them with commas between. An address is made on
+ * the first unless another is asked for. None where the install receives no mail. */
+export function inboundDomainsOf(env: Env): string[] {
+  return [...new Set((env.INBOUND_MAIL_DOMAIN ?? '').split(',').map((domain) => domain.trim().toLowerCase()).filter(Boolean))];
 }
 
 /** The team's name as its addresses end before the `@` (`<workspace>.<team>@…`), for an account on GitSpace's platform:
@@ -48,13 +49,14 @@ export function emailSenderOf(env: Env): { send(message: Record<string, unknown>
 }
 
 export function readMailConfig(env: Env): MailConfigView {
-  const domain = inboundDomainOf(env);
+  const inboundDomains = inboundDomainsOf(env), domain = inboundDomains[0] ?? null;
   const rawEnv = env as unknown as Record<string, unknown>;
   const hasBridge = typeof rawEnv.INBOUND_MAIL_BRIDGE_SECRET === 'string' && rawEnv.INBOUND_MAIL_BRIDGE_SECRET.length > 0;
   const hasResend = typeof rawEnv.RESEND_WEBHOOK_SECRET === 'string' && rawEnv.RESEND_WEBHOOK_SECRET.length > 0;
   const outboundEnabled = emailSenderOf(env) !== null;
   return {
     inboundDomain: domain,
+    inboundDomains,
     inboundEnabled: domain !== null,
     outboundEnabled,
     inboundAdapter: hasBridge ? 'AWS SES / Cloudflare bridge' : hasResend ? 'Resend webhook' : (domain ? 'Configured' : null),
@@ -71,7 +73,7 @@ export async function mailChanged(env: Env, projectId: string, workspaceId: stri
  * either fails, for its caller to try again; done twice, it changes nothing. An install without a mail domain has no
  * mailbox to end, so its archives start no mail object. */
 export async function retireWorkspaceMailbox(env: Env, projectId: string, workspaceId: string): Promise<void> {
-  if (!inboundDomainOf(env)) return;
+  if (!inboundDomainsOf(env).length) return;
   await acrossRelease(() => accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID).closeWorkspace(projectId, workspaceId));
   await acrossRelease(() => accountObject(env.WORKSPACE_MAILBOX, workspaceMailboxName(env.ACCOUNT_ID, projectId, workspaceId)).purgeWorkspace());
 }
@@ -90,7 +92,7 @@ export async function handleInboundEmail(
   message: Pick<InboundEmailMessage, 'from' | 'to' | 'raw' | 'rawSize' | 'setReject'>,
   env: Env,
 ): Promise<void> {
-  if (!inboundDomainOf(env)) {
+  if (!inboundDomainsOf(env).length) {
     message.setReject('This GitSpace receives no mail');
     return;
   }

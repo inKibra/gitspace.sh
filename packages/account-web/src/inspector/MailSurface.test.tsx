@@ -9,12 +9,12 @@ import { AccountMailPage, ProjectContactsPage } from '../settings/mail-contacts.
 import { MailSurface } from './MailSurface.js';
 
 const mail = vi.hoisted(() => ({
-  config: vi.fn(), contacts: { list: vi.fn() }, addresses: { list: vi.fn() },
+  config: vi.fn(), contacts: { list: vi.fn() }, addresses: { list: vi.fn(), create: vi.fn() },
   messages: { list: vi.fn(), read: vi.fn() }, blocked: { list: vi.fn() },
 }));
 vi.mock('../rpc-client.js', () => ({ rpcClient: { mail } }));
 
-const configured = (inboundDomain: string | null) => ({ status: 'ok', value: { inboundDomain, inboundEnabled: inboundDomain !== null, outboundEnabled: false, inboundAdapter: null, outboundProvider: null } });
+const configured = (...inboundDomains: string[]) => ({ status: 'ok', value: { inboundDomain: inboundDomains[0] ?? null, inboundDomains, inboundEnabled: inboundDomains.length > 0, outboundEnabled: false, inboundAdapter: null, outboundProvider: null } });
 const message = {
   id: 'msg_1', folder: 'inbox', addressId: 'a1', tag: null, from: 'noreply@dev.example.com', fromName: 'Example', to: 'oven@inbox.example.com', cc: [], subject: 'Your code', snippet: '',
   authSummary: 'DKIM pass for another domain', authDetail: null, receivedAt: '2026-12-25T10:00:00.000Z', readAt: null, attachments: [], extractedCodes: [], extractedLinks: [],
@@ -35,7 +35,7 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
 it('says once that mail is not set up, on all three pages, and asks for nothing more', async () => {
-  mail.config.mockResolvedValue(configured(null));
+  mail.config.mockResolvedValue(configured());
   for (const page of [<MailSurface projectId="p" workspaceId="w" />, <AccountMailPage canEdit />, <ProjectContactsPage projectId="p" projectName="Crumb" canEdit />]) {
     await act(async () => root.render(page));
     expect(container.textContent?.split(MAIL_NOT_SET_UP)).toHaveLength(2);
@@ -57,4 +57,26 @@ it('reads the mailbox again when its workspace says it changed, and shows an ema
   expect(frame?.getAttribute('sandbox')).toBe('');
   expect(frame?.getAttribute('srcdoc')).toMatch(/^<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:;/u);
   expect(container.querySelector('.text-emerald-600')).toBeNull();
+});
+
+it('offers a choice of mail domains where there are several, and makes the first address at once where there is one', async () => {
+  mail.addresses.list.mockResolvedValue({ status: 'ok', value: { domain: 'inbox.example.com', addresses: [] } });
+  mail.addresses.create.mockResolvedValue({ status: 'ok', value: { address: { address: 'oven@visitors.example' } } });
+  const press = (label: string) => act(async () => [...document.querySelectorAll('button')].find((entry) => entry.textContent === label)?.click());
+  mail.config.mockResolvedValue(configured('inbox.example.com', 'visitors.example'));
+  await act(async () => root.render(<MailSurface projectId="p" workspaceId="w" />));
+  await press('Create primary address');
+  expect(mail.addresses.create).not.toHaveBeenCalled();
+  const choice = document.querySelector('select');
+  expect([...choice?.options ?? []].map(({ value }) => value)).toEqual(['inbox.example.com', 'visitors.example']);
+  await act(async () => { if (choice) { choice.value = 'visitors.example'; choice.dispatchEvent(new Event('change', { bubbles: true })); } });
+  await press('Mint address');
+  expect(mail.addresses.create).toHaveBeenLastCalledWith({ projectId: 'p', workspaceId: 'w', domain: 'visitors.example' });
+  await act(async () => root.render(<AccountMailPage canEdit />));
+  expect(container.textContent).toContain('visitors.example');
+
+  mail.config.mockResolvedValue(configured('inbox.example.com'));
+  await act(async () => root.render(<MailSurface projectId="p" workspaceId="other" />));
+  await press('Create primary address');
+  expect(mail.addresses.create).toHaveBeenLastCalledWith({ projectId: 'p', workspaceId: 'other', label: 'primary' });
 });

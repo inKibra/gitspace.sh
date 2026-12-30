@@ -302,8 +302,8 @@ export function AccountMailPage({ canEdit }: { canEdit: boolean }) {
       <Section title="Mail transport" description="Whoever runs this install sets it up; it is not changed here.">
         {!config ? <p className="text-caption text-muted-foreground">Loading mail transport status…</p> : config.inboundDomain === null ? <Hint>{MAIL_NOT_SET_UP}</Hint> : (
           <Rows label="Mail transport">
-            <Row title="Inbound domain" description="Workspace addresses are minted under this domain.">
-              <code className="font-mono text-caption text-foreground">{config.inboundDomain}</code>
+            <Row title={config.inboundDomains.length > 1 ? 'Inbound domains' : 'Inbound domain'} description={config.inboundDomains.length > 1 ? 'Workspace addresses are minted under one of these; the first unless another is chosen.' : 'Workspace addresses are minted under this domain.'}>
+              <span className="flex flex-col items-end gap-0.5">{config.inboundDomains.map((domain) => <code key={domain} className="font-mono text-caption text-foreground">{domain}</code>)}</span>
             </Row>
             <Row title="Inbound adapter" description="Bridge or webhook delivering inbound MIME to the Worker.">
               <span className="text-caption text-foreground">{config.inboundAdapter ?? 'Disabled'}</span>

@@ -227,7 +227,9 @@ export const MailBlockedEntryCodec = wire.object({
 export type MailBlockedEntry = InputOf<typeof MailBlockedEntryCodec>;
 
 export const MailConfigViewCodec = wire.object({
+  /** The first of `inboundDomains`: where an address is made unless another is asked for. */
   inboundDomain: wire.nullable(wire.string),
+  inboundDomains: wire.array(wire.string),
   inboundEnabled: wire.boolean,
   outboundEnabled: wire.boolean,
   inboundAdapter: wire.nullable(wire.string),
@@ -247,10 +249,11 @@ export const mailRpcErrors = defineErrors('gitspace-mail', {
 /** Zod schema for `space_mail` cloud agent tool arguments. */
 export const SpaceMailToolArgsSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('contacts').describe('List who this workspace may exchange mail with: the team\'s and the project\'s contacts.') }),
-  z.object({ op: z.literal('addresses').describe('List this workspace\'s minted email addresses.') }),
+  z.object({ op: z.literal('addresses').describe('List this workspace\'s minted email addresses, and the mail domains new ones can be on.') }),
   z.object({
     op: z.literal('create').describe('Mint a new email address for this workspace (supports automatic +tag aliases).'),
     label: z.string().max(40).optional().describe('Optional human-readable label (e.g. "primary", "member-2").'),
+    domain: z.string().max(253).optional().describe('Mail domain to mint it on: one of the `domains` the addresses op returns. Default: the first.'),
   }),
   z.object({
     op: z.literal('list').describe('List messages in this workspace mailbox.'),

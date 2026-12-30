@@ -362,7 +362,7 @@ describe('who reaches a mailbox', () => {
     const id = await workspaces(projectId, ['oven']);
     return { maya, projectId, workspaceId: id('oven') };
   };
-  const refusedAs = (kind: 'forbidden' | 'unavailable') => ({ body: { status: 'error', error: { _tag: `gitspace-mail/-mail-${kind}` } } });
+  const refusedAs = (kind: 'forbidden' | 'unavailable' | 'invalid-input') => ({ body: { status: 'error', error: { _tag: `gitspace-mail/-mail-${kind}` } } });
 
   it('a workspace is named with its own project, by a member of it', async () => {
     const { maya, projectId, workspaceId } = await mailbox();
@@ -391,5 +391,21 @@ describe('who reaches a mailbox', () => {
     expect(await rpc(maya, 'mail.config', {})).toMatchObject({ body: { status: 'ok', value: { inboundDomain: null } } });
     expect(await rpc(maya, 'mail.messages.list', { projectId, workspaceId })).toMatchObject(refusedAs('unavailable'));
     expect(await rpc(maya, 'mail.contacts.list', { projectId })).toMatchObject(refusedAs('unavailable'));
+  });
+
+  it('makes an address on the domain asked for, the first unless one is, and on no other', async () => {
+    const { maya, projectId, workspaceId } = await mailbox();
+    env.INBOUND_MAIL_DOMAIN = 'inbox.example.com, Visitors.example,,inbox.example.com';
+    expect(await rpc(maya, 'mail.config', {})).toMatchObject({ body: { value: { inboundDomain: 'inbox.example.com', inboundDomains: ['inbox.example.com', 'visitors.example'] } } });
+    const create = (domain?: string) => rpc(maya, 'mail.addresses.create', { projectId, workspaceId, ...(domain === undefined ? {} : { domain }) });
+    const made = (domain: string) => ({ body: { status: 'ok', value: { address: { address: expect.stringMatching(new RegExp(`@${domain}$`, 'u')) } } } });
+    expect(await create()).toMatchObject(made('inbox.example.com'));
+    expect(await create('visitors.example')).toMatchObject(made('visitors.example'));
+    expect(await create('elsewhere.example')).toMatchObject(refusedAs('invalid-input'));
+
+    const tool = (args: Record<string, unknown>) => executeSpaceMailTool(env, { projectId, workspaceId }, args);
+    expect(await tool({ op: 'create', domain: 'visitors.example' })).toMatchObject({ address: { address: expect.stringContaining('@visitors.example') } });
+    await expect(tool({ op: 'create', domain: 'elsewhere.example' })).rejects.toThrow('Choose from: inbox.example.com, visitors.example');
+    expect(await tool({ op: 'addresses' })).toMatchObject({ domains: ['inbox.example.com', 'visitors.example'], addresses: [{}, {}, {}] });
   });
 });

@@ -522,7 +522,7 @@ At most `concurrency` runs work at once per project; more queue, and a run queue
 
 ### mail
 
-On an install without a mail domain every path but `mail.config` answers `MailUnavailable`.
+On an install without a mail domain every path but `mail.config` answers `MailUnavailable`. On one with several, `mail.addresses.create` takes which.
 
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
 |---|---|---|---|---|---|---|---|

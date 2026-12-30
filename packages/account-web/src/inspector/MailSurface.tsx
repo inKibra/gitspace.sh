@@ -79,8 +79,8 @@ export function MailSurface({
   onOpenProjectContacts,
   onCountChange,
 }: MailSurfaceProps) {
-  /** Null once the install is known to have no mail domain. */
-  const [domain, setDomain] = useState<string | null | undefined>(undefined);
+  /** Empty once the install is known to have no mail domain. */
+  const [domains, setDomains] = useState<readonly string[] | undefined>(undefined);
   const [outboundEnabled, setOutboundEnabled] = useState(false);
   const [addresses, setAddresses] = useState<readonly MailAddress[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string>('all');
@@ -105,6 +105,8 @@ export function MailSurface({
   // Dialogs
   const [newAddressOpen, setNewAddressOpen] = useState(false);
   const [newAddressLabel, setNewAddressLabel] = useState('');
+  /** Undefined is the first of `domains`. */
+  const [newAddressDomain, setNewAddressDomain] = useState<string | undefined>(undefined);
   const [newAddressBusy, setNewAddressBusy] = useState(false);
   const [newAddressError, setNewAddressError] = useState<string | null>(null);
 
@@ -127,9 +129,9 @@ export function MailSurface({
         setError(rpcErrText(cfgRes.error, 'Could not load workspace mail.'));
         return;
       }
-      setDomain(cfgRes.value.inboundDomain);
+      setDomains(cfgRes.value.inboundDomains);
       setOutboundEnabled(cfgRes.value.outboundEnabled);
-      if (cfgRes.value.inboundDomain === null) return;
+      if (!cfgRes.value.inboundDomains.length) return;
       const [addrRes, inboxRes, sentRes, blockedRes, contactsRes] = await Promise.all([
         rpcClient.mail.addresses.list({ projectId, workspaceId }),
         rpcClient.mail.messages.list({ projectId, workspaceId, folder: 'inbox', limit: 100 }),
@@ -231,6 +233,7 @@ export function MailSurface({
         projectId,
         workspaceId,
         ...(label?.trim() ? { label: label.trim() } : {}),
+        ...(newAddressDomain ? { domain: newAddressDomain } : {}),
       });
       if (res.status === 'error') {
         setNewAddressError(rpcErrText(res.error, 'Could not create address.'));
@@ -244,6 +247,9 @@ export function MailSurface({
       setNewAddressBusy(false);
     }
   };
+  const openNewAddress = () => { setNewAddressError(null); setNewAddressDomain(undefined); setNewAddressOpen(true); };
+  /** The first address is made at once, unless there is a domain to choose. */
+  const mintFirst = () => { if (domains && domains.length > 1) openNewAddress(); else void handleMintAddress('primary'); };
 
   const handleCloseAddress = async (addressId: string) => {
     const res = await rpcClient.mail.addresses.close({ projectId, workspaceId, addressId });
@@ -333,7 +339,7 @@ export function MailSurface({
     }
   };
 
-  if (domain === null) {
+  if (domains?.length === 0) {
     return <div className="p-6"><EmptyState icon={<Mail01 width={22} height={22} />} title="Email is not set up" description={MAIL_NOT_SET_UP} /></div>;
   }
 
@@ -511,7 +517,7 @@ export function MailSurface({
                     index={activeAddresses.length + 1}
                     label="New address…"
                     icon={glyph(Plus)}
-                    onClick={() => { setNewAddressError(null); setNewAddressOpen(true); }}
+                    onClick={openNewAddress}
                   />
                 </DropdownContent>
               </DropdownMenu>
@@ -519,11 +525,11 @@ export function MailSurface({
               <Button
                 variant="primary"
                 size="compact"
-                disabled={!domain || newAddressBusy}
+                disabled={!domains?.length || newAddressBusy}
                 leadingIcon={glyph(Plus)}
-                onClick={() => void handleMintAddress('primary')}
+                onClick={mintFirst}
               >
-                {domain ? 'Create mailbox address' : 'Mail domain not configured'}
+                {domains?.length ? 'Create mailbox address' : 'Mail domain not configured'}
               </Button>
             )}
 
@@ -702,8 +708,8 @@ export function MailSurface({
             <EmptyState
               icon={<Mail01 width={22} height={22} />}
               title="No mailbox address yet"
-              description={`Mint an isolated ${domain ? `@${domain} ` : ''}address for this workspace (supports +tag aliases and multiple labelled addresses). Closes automatically when archived.`}
-              action={domain ? <Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => void handleMintAddress('primary')}>Create primary address</Button> : undefined}
+              description={`Mint an isolated ${domains?.length ? `${domains.map((entry) => `@${entry}`).join(' or ')} ` : ''}address for this workspace (supports +tag aliases and multiple labelled addresses). Closes automatically when archived.`}
+              action={domains?.length ? <Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={mintFirst}>Create primary address</Button> : undefined}
             />
           </div>
         ) : visibleMessages.length === 0 ? (
@@ -776,6 +782,19 @@ export function MailSurface({
               placeholder="member-2"
               hint="Shown in the address switcher and message list (e.g. member-2, qa-admin)."
             />
+            {domains && domains.length > 1 ? (
+              <div className="flex flex-col gap-1">
+                <label htmlFor="mail-new-domain" className="text-caption font-medium text-foreground">Domain</label>
+                <select
+                  id="mail-new-domain"
+                  value={newAddressDomain ?? domains[0]}
+                  onChange={(e) => setNewAddressDomain(e.target.value)}
+                  className="h-9 w-full rounded-md border border-border bg-background px-2.5 font-mono text-caption text-foreground"
+                >
+                  {domains.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
+                </select>
+              </div>
+            ) : null}
           </div>
         </FlowDialog>
       ) : null}

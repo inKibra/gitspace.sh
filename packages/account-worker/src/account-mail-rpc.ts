@@ -13,7 +13,7 @@ import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import {
-  emailSenderOf, handleInboundEmail, inboundDomainOf, mailChanged, mailTeamOf, platformMail, readMailConfig, retireWorkspaceMailbox,
+  emailSenderOf, handleInboundEmail, inboundDomainsOf, mailChanged, mailTeamOf, platformMail, readMailConfig, retireWorkspaceMailbox,
   workspaceMailboxName, type InboundEmailMessage,
 } from './account-mail-inbound.js';
 import { accountObject } from './account-objects.js';
@@ -146,6 +146,16 @@ async function saveAttachmentToWorkspaceDrive(
 /** Mail refused before a mailbox is touched: an install without mail, or someone who may not. */
 class MailRefused extends Error {}
 class MailNotSetUp extends MailRefused { constructor() { super(MAIL_NOT_SET_UP); } }
+class UnknownMailDomain extends Error {}
+
+/** The domain a new address is made on: the one asked for, or the install's first. */
+function mailDomainFor(env: Env, asked?: string): string {
+  const domains = inboundDomainsOf(env), [first] = domains;
+  if (first === undefined) throw new MailNotSetUp();
+  const domain = asked?.trim().toLowerCase() || first;
+  if (!domains.includes(domain)) throw new UnknownMailDomain(`${domain} is not a mail domain of this GitSpace. Choose from: ${domains.join(', ')}`);
+  return domain;
+}
 
 /** Cloud RPC procedures for `mail.*` (Contacts + Workspace Mailboxes). On an install without a mail domain every one but
  * `config` answers that mail is not set up, and opens no mail object. */
@@ -158,11 +168,6 @@ export function mailCloudProcedures(env: Env, userId: string, viewer: ProjectVie
   const msg = (error: unknown) => (error instanceof Error ? error.message : String(error));
   const denied = (error: unknown) => error instanceof MailNotSetUp ? mailRpcErrors.MailUnavailable({ message: error.message }) : mailRpcErrors.MailForbidden({ message: msg(error) });
 
-  const mailDomain = (): string => {
-    const domain = inboundDomainOf(env);
-    if (!domain) throw new MailNotSetUp();
-    return domain;
-  };
   const requireDevice = async (capabilities: readonly DeviceCapability[]) => {
     const device = await currentDevice();
     if (!capabilities.every((cap) => device.capabilities.includes(cap))) throw new MailRefused('This connection may not do this with mail');
@@ -170,7 +175,7 @@ export function mailCloudProcedures(env: Env, userId: string, viewer: ProjectVie
   };
 
   const requireProject = async (projectId: string, capabilities: readonly DeviceCapability[]) => {
-    const domain = mailDomain();
+    const domain = mailDomainFor(env);
     const device = await requireDevice(capabilities);
     const access = await projects.projectAccess(viewer, projectId);
     if (!scopeAllowsProject(device.scope, projectId) || access.status !== 'member') throw new MailRefused('Project does not belong to this team');
@@ -184,7 +189,7 @@ export function mailCloudProcedures(env: Env, userId: string, viewer: ProjectVie
   };
 
   const canEditContacts = async (scope: 'account' | 'project', projectId: string | null | undefined) => {
-    mailDomain();
+    mailDomainFor(env);
     const staff = viewer.accountRole === 'owner' || viewer.accountRole === 'admin';
     if (scope === 'account') {
       const device = await requireDevice(['rpc.write']);
@@ -212,7 +217,7 @@ export function mailCloudProcedures(env: Env, userId: string, viewer: ProjectVie
       list: server.implement(c.contacts.list).handler(async ({ input, errors }) => {
         try {
           if (input.projectId) await requireProject(input.projectId, ['rpc.read']);
-          else { mailDomain(); await requireDevice(['rpc.read']); }
+          else { mailDomainFor(env); await requireDevice(['rpc.read']); }
           return ok(await acrossRelease(() => registry().listContacts(input.projectId)));
         } catch (error) {
           return err(denied(error));
@@ -260,11 +265,11 @@ export function mailCloudProcedures(env: Env, userId: string, viewer: ProjectVie
       }),
       create: server.implement(c.addresses.create).handler(async ({ input, errors }) => {
         try {
-          const { domain } = await requireWorkspace(input.projectId, input.workspaceId, ['rpc.write']);
+          await requireWorkspace(input.projectId, input.workspaceId, ['rpc.write']);
           const address = await acrossRelease(() => registry().createAddress({
             projectId: input.projectId,
             workspaceId: input.workspaceId,
-            domain,
+            domain: mailDomainFor(env, input.domain),
             team: mailTeamOf(env),
             label: input.label,
           }));
@@ -272,7 +277,7 @@ export function mailCloudProcedures(env: Env, userId: string, viewer: ProjectVie
           return ok({ address });
         } catch (error) {
           const text = msg(error);
-          if (text.includes('maximum of')) return err(errors.MailInvalidInput({ message: text }));
+          if (error instanceof UnknownMailDomain || text.includes('maximum of')) return err(errors.MailInvalidInput({ message: text }));
           return err(denied(error));
         }
       }),
@@ -372,8 +377,8 @@ export async function executeSpaceMailTool(
 ): Promise<unknown> {
   const args = SpaceMailToolArgsSchema.parse(rawArgs);
   // Said at once: a `wait` would otherwise wait for mail that cannot arrive.
-  const domain = inboundDomainOf(env);
-  if (!domain) throw new Error(MAIL_NOT_SET_UP);
+  const domains = inboundDomainsOf(env), domain = domains[0];
+  if (domain === undefined) throw new Error(MAIL_NOT_SET_UP);
   const registry = accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID);
   const mailbox = accountObject(env.WORKSPACE_MAILBOX, workspaceMailboxName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId));
 
@@ -384,13 +389,13 @@ export async function executeSpaceMailTool(
     }
     case 'addresses': {
       const addresses = await acrossRelease(() => registry.listAddresses(identity.projectId, identity.workspaceId));
-      return { domain, addresses };
+      return { domain, domains, addresses };
     }
     case 'create': {
       const address = await acrossRelease(() => registry.createAddress({
         projectId: identity.projectId,
         workspaceId: identity.workspaceId,
-        domain,
+        domain: mailDomainFor(env, args.domain),
         team: mailTeamOf(env),
         label: args.label,
       }));

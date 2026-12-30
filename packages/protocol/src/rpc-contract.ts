@@ -5772,7 +5772,7 @@ export const gitspaceContract = gitspaceRpc.contract({
         .output(wire.object({ domain: wire.nullable(wire.string), addresses: wire.array(MailAddressCodec) }))
         .errors(mailRpcErrors).query(),
       create: gitspaceRpc.procedure()
-        .input(wire.object({ projectId: wire.string, workspaceId: wire.string, label: wire.optional(wire.string) }))
+        .input(wire.object({ projectId: wire.string, workspaceId: wire.string, label: wire.optional(wire.string), domain: wire.optional(wire.string) }))
         .output(wire.object({ address: MailAddressCodec }))
         .errors(mailRpcErrors).mutation(),
       close: gitspaceRpc.procedure()
