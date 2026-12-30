@@ -32,6 +32,7 @@ import { OpenedTrace } from './inspector/SyncedTraceTranscript.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
 import { SpaceApiPanel } from './inspector/SpaceApiPanel.js';
+import { SHOW_PARAM } from './viewer/live-view.js';
 import { inspectionUrl, ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, SETTINGS_BOT_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PART_PARAM, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, selectInspection, setProductRoute, settingsAtMenu, settingsForUrl, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId } from './routes.js';
 import { ScriptApprovalPage } from './scripts/ScriptApprovalCard.js';
 import { PersonalStarsProvider } from './personal-stars.js';
@@ -1722,7 +1723,12 @@ function AccountProductRoute() {
   useEffect(() => liveNotices.reportWhere(shownWorkspace), [shownWorkspace]);
   // GitSpace opens on the Board, and on the list of projects for somebody who has none yet: there one is made or joined.
   // First-time setup comes before either, and nothing is decided before the projects were read.
-  const settings = useRetainedQueryValue(useAccountSettings(), 'account-settings'), projects = useAccountDirectorySnapshot().value?.projects;
+  const settings = useRetainedQueryValue(useAccountSettings(), 'account-settings'), directory = useAccountDirectorySnapshot().value, projects = directory?.projects;
+  // The browser's tab is named after the workspace it shows, and a project's own space after the project. A file opened in
+  // a window of its own names that one itself (`ViewerFrame`).
+  const [fileOf] = useState(() => location.searchParams.has(SHOW_PARAM) ? shownWorkspace : null);
+  const shownName = (projects?.find(({ id }) => id === shownWorkspace) ?? directory?.workspaces.find(({ id }) => id === shownWorkspace))?.name;
+  useEffect(() => { if (shownWorkspace === null || shownWorkspace !== fileOf) document.title = shownName ? `${shownName} · GitSpace` : 'GitSpace'; }, [shownWorkspace, shownName, fileOf]);
   const opensOn = route !== 'agent' || location.searchParams.has('project') || location.searchParams.get('mode') === 'onboarding' || settings?.onboardingComplete !== true || !projects ? null
     : projects.some(({ lifecycle }) => lifecycle === 'active') ? 'board' : 'projects';
   useLayoutEffect(() => { if (opensOn) navigateProductUrl(setProductRoute(new URL(window.location.href), opensOn), 'replace'); }, [opensOn]);

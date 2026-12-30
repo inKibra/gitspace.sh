@@ -13,7 +13,7 @@ import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
 import type * as Device from './device.js';
 import { LiveApp } from './LiveApp.js';
 import { liveNotices } from './live-notices.js';
-import { navigateProductUrl, selectInspection, setProductRoute } from './routes.js';
+import { navigateProductUrl, selectInspection, setProductRoute, viewWindowUrl } from './routes.js';
 
 type Answer = { status: 'ok'; value: unknown } | { status: 'error'; error: unknown };
 type Procedure = ((input: unknown) => Promise<Answer>) & { path: string };
@@ -264,6 +264,26 @@ it.each([
     }, { timeout: 5_000 });
     expect(window.location.pathname).toBe(pathname);
   }
+});
+
+it('names the browser’s tab after the workspace it shows, and leaves a file’s own window its name', async () => {
+  await go('till');
+  expect(document.title).toBe('Workspace till · GitSpace');
+  await go('oven');
+  expect(document.title).toBe('Workspace oven · GitSpace');
+  // A new name shows at once.
+  await act(async () => { directory.current = listing([{ ...workspace('oven'), name: 'Bigger oven' }, workspace('till')]); directory.changed(); });
+  expect(document.title).toBe('Bigger oven · GitSpace');
+  await act(async () => selectInspection(project.id, null));
+  expect(document.title).toBe('Crumb & Co · GitSpace');
+  await act(async () => navigateProductUrl(new URL('/board', window.location.href)));
+  expect(document.title).toBe('GitSpace');
+  // The viewer names its window; the workspace around it, which loads after, leaves that alone.
+  const file = viewWindowUrl(project.id, 'till', { uri: 'drive://workspace/menu.html' });
+  document.title = 'menu.html · GitSpace';
+  await reopen(`${file.pathname}${file.search}`);
+  await vi.waitFor(() => expect(pane('till')?.textContent).toContain('Workspace till'), { timeout: 20_000 });
+  expect(document.title).toBe('menu.html · GitSpace');
 });
 
 it('keeps Starred and Recent over the list while it scrolls, at their own height, each row with the menu every row has', async () => {
