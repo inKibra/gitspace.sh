@@ -13,6 +13,7 @@
 import { z } from 'zod';
 import { accountObject } from './account-objects.js';
 import type { AssistantAgentRequest, AssistantAgentResult } from './assistant-agent.js';
+import { AssistantBrowser } from './assistant-browser.js';
 import type { AssistantTask } from './assistant-tasks.js';
 import { ASSISTANT_REQUEST_PREFIX } from './automation-turns.js';
 import { base64url } from './github-api.js';
@@ -128,6 +129,8 @@ function argsJson(value: unknown): string {
 }
 
 export class AssistantThreadDO extends BudgetedDurableObject {
+  /** The browser of the answers given here. */
+  readonly #browser = new AssistantBrowser();
   /** The run in progress, which the next one waits for: one run per thread at a time. */
   #running: Promise<unknown> = Promise.resolve();
   /** The task post in progress, which the next one waits for, so a report and a start never post the same end twice. */
@@ -235,7 +238,7 @@ export class AssistantThreadDO extends BudgetedDurableObject {
   #chat: AssistantChat | null = null;
   /** The chat of `principalId`, which this object then is. */
   private chat(principalId: string): AssistantChat {
-    this.#chat ??= new AssistantChat(this.ctx.storage, this.env);
+    this.#chat ??= new AssistantChat(this.ctx.storage, this.env, this.#browser);
     this.#chat.own(principalId);
     return this.#chat;
   }
@@ -264,7 +267,7 @@ export class AssistantThreadDO extends BudgetedDurableObject {
       return runAssistant(this.env, {
         recordCall: (principalId, call) => this.recordCall(principalId, call),
         ...slackId === null ? {} : { taskId: (nonce: string) => assistantTaskRequestId(slackId, nonce) },
-      }, request);
+      }, this.#browser, request);
     });
     this.#running = run.catch(() => undefined);
     return run;

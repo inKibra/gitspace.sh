@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { CHAT_PAGE, type ChatChange, type ChatEntry, type ChatPlace } from '@gitspace/protocol/assistant-chat';
 import type { AccountDirectorySnapshot } from '@gitspace/protocol/account-directory';
 import { accountObject } from './account-objects.js';
+import type { AssistantBrowser } from './assistant-browser.js';
 import { chatFormat } from './assistant-fixed.js';
 import type { ChangedWorkspace } from './assistant-changes.js';
 import { AssistantSubjectSchema, type AssistantSubject } from './assistant-subject.js';
@@ -60,6 +61,7 @@ export interface ChatQuestion { id: string; question: string; place: ChatPlace |
 export const ChatWrittenSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('status'), text: z.string() }),
   z.object({ type: z.literal('text'), round: z.number().int().nonnegative(), delta: z.string() }),
+  z.object({ type: z.literal('page'), url: z.string(), title: z.string(), picture: z.string() }),
 ]);
 type ChatWritten = z.infer<typeof ChatWrittenSchema>;
 
@@ -171,8 +173,9 @@ function told(row: ChatRow, places: ChatPlaces, accountUrl: string, characters: 
 
 // ── The chat ──
 
-/** An answer being written: what whoever comes to it later has missed, and who is told of more. */
-interface Writing { stop: AbortController; status: string | null; round: number; text: string; tell: Set<(written: ChatWritten | null) => void> }
+/** An answer being written: what whoever comes to it later has missed (`page`: the last one its browser read), and who is
+ * told of more. */
+interface Writing { stop: AbortController; status: string | null; page: Extract<ChatWritten, { type: 'page' }> | null; round: number; text: string; tell: Set<(written: ChatWritten | null) => void> }
 
 interface EntryRow extends Record<string, SqlStorageValue> { seq: number; entry_id: string; state: string; body: ArrayBuffer }
 const COLUMNS = 'seq, entry_id, state, body';
@@ -188,7 +191,7 @@ export class AssistantChat {
   #last: Promise<void> = Promise.resolve();
   readonly #sql: SqlStorage;
 
-  constructor(storage: DurableObjectStorage, private readonly env: Env) {
+  constructor(storage: DurableObjectStorage, private readonly env: Env, private readonly browser: AssistantBrowser) {
     this.#sql = storage.sql;
     this.#sql.exec(`
       -- Whose chat this is.
@@ -253,7 +256,7 @@ export class AssistantChat {
     if (there !== undefined) return read(there);
     const body: Body = { at: Date.now(), question: asked.question, answer: null, failure: null, place: asked.place, subject: null, workspace: null, suggestions: [] };
     this.#sql.exec("INSERT INTO assistant_chat_entries(entry_id, state, body) VALUES (?, 'answering', ?)", asked.id, bytes(body));
-    const writing: Writing = { stop: new AbortController(), status: null, round: 0, text: '', tell: new Set() };
+    const writing: Writing = { stop: new AbortController(), status: null, page: null, round: 0, text: '', tell: new Set() };
     this.#writing.set(asked.id, writing);
     this.#last = this.#last.then(() => this.#answer(asked, writing));
     return { id: asked.id, state: 'answering', body };
@@ -298,12 +301,16 @@ export class AssistantChat {
           // What the agent looked up holds the question's words, and nobody reads it back: the chat keeps none of it.
           async recordCall() {},
           keep: async (made) => { this.#made(id, made); },
-        }, request, {
+        }, this.browser, request, {
           signal: writing.stop.signal,
           onText: (round, delta) => {
             writing.text = round === writing.round ? writing.text + delta : delta;
             writing.round = round;
             this.#tell(writing, { type: 'text', round, delta });
+          },
+          onPage: ({ url, title, picture }) => {
+            writing.page = { type: 'page', url, title, picture };
+            this.#tell(writing, writing.page);
           },
           searchChat: (query) => {
             const found = this.search(query, FOUND_FOR_AGENT).filter((row) => row.id !== id);
@@ -342,6 +349,7 @@ export class AssistantChat {
         };
         // The words so far go out at once, even none: whoever follows knows then that the answer is on its way.
         if (writing.status !== null) tell({ type: 'status', text: writing.status });
+        if (writing.page !== null) tell(writing.page);
         tell({ type: 'text', round: writing.round, delta: writing.text });
         writing.tell.add(tell);
       },

@@ -174,9 +174,12 @@ describe('the chat with GitSpace in Cmd+K', () => {
     expect(input.value).toBe('');
     await send({ type: 'text', round: 0, delta: 'Let me look.' });
     expect(container.textContent).toContain('Let me look.');
+    // The page its browser looks at stays in sight while the words go on.
+    await send({ type: 'page', url: 'https://bakery.example/', title: 'The bakery', picture: 'SlBFRw==' });
     await send({ type: 'text', round: 1, delta: 'It is in ' });
     await send({ type: 'text', round: 1, delta: 'Review.' });
     expect(container.textContent).toContain('It is in Review.');
+    expect(container.querySelector('figure')?.textContent).toBe('GitSpace’s browser: The bakery');
     expect(container.textContent).not.toContain('Let me look.');
     await finish('It is in Review.');
 

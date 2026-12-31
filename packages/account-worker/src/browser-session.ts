@@ -10,9 +10,8 @@ import { BROWSER_CLOUD_RENEW_MS, BROWSER_SCRIPT_PATH } from './browser-relay.js'
 import { CdpBrowserShim, serveCdpSocket, type CdpShimOptions } from './browser-shim.js';
 import { BROWSER_TAB_HELD } from './browser-takeover.js';
 import { BROWSER_RUNNER_SOURCE } from './generated/browser-runner.js';
-import { hostedServiceUrlPattern, isHostedServiceHostname, isWorkspaceServiceHostname } from './service-access.js';
+import { hostedServiceUrlPattern, isHostedServiceHostname, isWorkspaceServiceHostname, serviceCookieFor } from './service-access.js';
 import { localhostPort, localhostRefusal, type WorkspaceServiceUrl } from './workspace-service-urls.js';
-import { SERVICE_COOKIE } from '@gitspace/protocol/service-access';
 import type { ServiceWorkspace } from './service-sessions.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { CloudCaptures } from './browser-capture.js';
@@ -92,8 +91,8 @@ export class CloudServiceCookies {
     const key = window === undefined ? hostname : `${window} ${hostname}`, held = this.admitted.get(key);
     if (held && Date.now() - held.at < SERVICE_RENEW_MS) return held.done;
     const done = (async () => {
-      const { token, expiresAt } = await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceCloudSession(hostname, this.workspace);
-      await this.upstream.send('Storage.setCookies', { cookies: [{ name: SERVICE_COOKIE, value: token, url: `https://${hostname}/`, path: '/', secure: true, httpOnly: true, sameSite: 'Lax', expires: expiresAt / 1000 }], ...(window === undefined ? {} : { browserContextId: window }) });
+      const session = await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceCloudSession(hostname, this.workspace);
+      await this.upstream.send('Storage.setCookies', { cookies: [serviceCookieFor(hostname, session)], ...(window === undefined ? {} : { browserContextId: window }) });
     })();
     this.admitted.set(key, { at: Date.now(), done });
     done.catch(() => { if (this.admitted.get(key)?.done === done) this.admitted.delete(key); });

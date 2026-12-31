@@ -41,8 +41,8 @@ export const chatClient: ChatClient = {
   async clear() { await answered('Delete your chat', rpcClient.assistant.chat.clear({})); },
 };
 
-/** An answer being written: what GitSpace's records say already, and the words so far. */
-export interface Writing { status: string | null; round: number; text: string }
+/** An answer being written: what GitSpace's records say already, the web page its browser read last, and the words so far. */
+export interface Writing { status: string | null; page: Extract<ChatEvent, { type: 'page' }> | null; round: number; text: string }
 
 /** How often, and how long apart, an answer whose connection broke is picked up again. */
 const FOLLOW_TRIES = 4;
@@ -107,8 +107,9 @@ export function useCommandChat(client: ChatClient): CommandChatState {
               put(event.entry);
               return;
             }
-            const now: Writing = event.type === 'status' ? { status: event.text, round: 0, text: '' }
-              : { status: so?.status ?? null, round: event.round, text: so?.round === event.round ? so.text + event.delta : event.delta };
+            const now: Writing = event.type === 'status' ? { status: event.text, page: null, round: 0, text: '' }
+              : event.type === 'page' ? { status: so?.status ?? null, page: event, round: so?.round ?? 0, text: so?.text ?? '' }
+                : { status: so?.status ?? null, page: so?.page ?? null, round: event.round, text: so?.round === event.round ? so.text + event.delta : event.delta };
             so = now;
             setWriting((current) => ({ ...current, [id]: now }));
           }

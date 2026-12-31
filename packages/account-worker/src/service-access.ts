@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { accountObject } from './account-objects.js';
 import { domainsFromSettings, hostedServiceSuffix } from '@gitspace/protocol-environment/domains';
-import { SERVICE_ASSERTION_HEADER, ServiceCallerSchema, stripGitSpaceCredentials, type ServiceCaller, type ServiceShareMode } from '@gitspace/protocol/service-access';
+import { SERVICE_ASSERTION_HEADER, SERVICE_COOKIE, ServiceCallerSchema, stripGitSpaceCredentials, type ServiceCaller, type ServiceShareMode } from '@gitspace/protocol/service-access';
 import type { HostedRouteTarget } from './hosted-route-registry.js';
 import type { ProjectViewer } from './project-authority.js';
 import { hasWork, type MachineWork } from './team-machine-access.js';
@@ -47,6 +47,20 @@ export async function visibleService(env: Env, viewer: ProjectViewer, hostname: 
   const service = await serviceAt(env, hostname);
   if (service === null) return null;
   return viewer.accountRole === 'owner' || await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).locateWorkspace(service.workspaceId, viewer) !== null ? service.target : null;
+}
+/** GitSpace's session `token` for the service at `hostname`, as the cookie a cloud browser is given. */
+export function serviceCookieFor(hostname: string, { token, expiresAt }: { token: string; expiresAt: number }) {
+  return { name: SERVICE_COOKIE, value: token, url: `https://${hostname}/`, path: '/', secure: true, httpOnly: true, sameSite: 'Lax', expires: expiresAt / 1000 };
+}
+/** `viewer`'s login to the service at `hostname`, for the assistant's browser; null for any other address. Refused for a
+ * service they may not open, and for one that isn't up. */
+export async function serviceLogin(env: Env, viewer: ProjectViewer, hostname: string) {
+  if (!isHostedServiceHostname(env, hostname)) return null;
+  const service = await serviceAt(env, hostname);
+  const projectId = service && await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).locateWorkspace(service.workspaceId, viewer);
+  if (service === null || projectId === null) throw new Error(NO_SUCH_SERVICE);
+  if (service.target.route === null) throw new Error(`This service isn't running, or its machine${service.target.offline ? `, ${service.target.offline.machine},` : ''} is offline.`);
+  return serviceCookieFor(hostname, await env.RELAY.getByName(env.RELAY_NAME).serviceCloudSession(hostname, { projectId, workspaceId: service.workspaceId }));
 }
 
 /** Whether the service at `hostname` is in a project `viewer` is not in; false where no service is, live or offline. */

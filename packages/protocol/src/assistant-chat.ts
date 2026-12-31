@@ -50,10 +50,12 @@ export const ChatHitCodec = wire.object({ id: wire.string, askedAt: wire.string,
 export type ChatHit = InputOf<typeof ChatHitCodec>;
 
 /** An answer as it is written. `status`: what GitSpace's records say already, until the first words come. `text`: more
- * words of round `round`; a later round's words replace an earlier one's. `entry`: the exchange when it is done. */
+ * words of round `round`; a later round's words replace an earlier one's. `page`: the web page its browser just read, with
+ * a picture of it (JPEG, base64). `entry`: the exchange when it is done. */
 export const ChatEventCodec = wire.union([
   wire.object({ type: wire.literal('status'), text: wire.string }),
   wire.object({ type: wire.literal('text'), round: wire.integer({ min: 0 }), delta: wire.string }),
+  wire.object({ type: wire.literal('page'), url: wire.string, title: wire.string, picture: wire.string }),
   wire.object({ type: wire.literal('entry'), entry: ChatEntryCodec }),
 ]);
 export type ChatEvent = InputOf<typeof ChatEventCodec>;

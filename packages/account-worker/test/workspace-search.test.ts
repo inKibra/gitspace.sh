@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { WorkspaceFound } from '@gitspace/protocol/workspace-search';
 import { spaceContextName } from '../src/account-objects.js';
+import { AssistantBrowser } from '../src/assistant-browser.js';
 import { createAssistantTools } from '../src/assistant-tools.js';
 import { references, searchTerms } from '../src/workspace-search.js';
 import { client, project, rpc, type TestClient } from './assistant-fixtures.js';
@@ -76,7 +77,7 @@ it('finds a workspace by its goal, first message, Review Guide, files and pull r
 
   // The assistant finds the same, with its words.
   const tools = createAssistantTools({ env, actor: { surface: 'mcp', deviceId: maya.deviceId }, principalId: maya.principalId, grant: { capabilities: ['rpc.read'], scope: { kind: 'user' } },
-    ledger: { recordCall: async () => undefined } });
+    ledger: { recordCall: async () => undefined }, browser: new AssistantBrowser() });
   const { text } = await tools.run({ type: 'toolCall', id: 'find', name: 'find_workspaces', arguments: { query: 'sourdough timer' } });
   expect(JSON.parse(text)).toMatchObject({ matched: 1, workspaces: [{ workspaceId: oven, lifecycle: 'archived', found: [{ in: 'message' }] }] });
 });

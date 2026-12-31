@@ -176,12 +176,18 @@ function ChatRow({ entry, writing, last, place, projects, chat, onOpenWorkspace,
   </li>;
 }
 
-/** An answer that is on its way: its words so far, or what GitSpace's records say already. */
+/** An answer that is on its way: its words so far, or what GitSpace's records say already, and the web page it looks at. */
 function Unfinished({ writing }: { writing: Writing | undefined }) {
-  if (writing !== undefined && writing.text !== '') return <GitSpaceMarkdown streaming>{writing.text}</GitSpaceMarkdown>;
+  const page = writing?.page;
   return <>
-    {writing?.status ? <GitSpaceMarkdown>{writing.status}</GitSpaceMarkdown> : null}
-    <p role="status" className="animate-pulse text-body text-muted-foreground motion-reduce:animate-none">{writing?.status ? 'Looking closer…' : 'Looking in GitSpace…'}</p>
+    {writing !== undefined && writing.text !== '' ? <GitSpaceMarkdown streaming>{writing.text}</GitSpaceMarkdown> : <>
+      {writing?.status ? <GitSpaceMarkdown>{writing.status}</GitSpaceMarkdown> : null}
+      <p role="status" className="animate-pulse text-body text-muted-foreground motion-reduce:animate-none">{writing?.status ? 'Looking closer…' : 'Looking in GitSpace…'}</p>
+    </>}
+    {page ? <figure className="mt-2 flex w-72 max-w-full flex-col gap-1">
+      <img src={`data:image/jpeg;base64,${page.picture}`} alt="" className="rounded-lg border border-border" />
+      <figcaption className="truncate text-caption text-muted-foreground">GitSpace’s browser: {page.title || page.url}</figcaption>
+    </figure> : null}
   </>;
 }
 

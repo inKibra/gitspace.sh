@@ -119,6 +119,15 @@ In your chat (⌘K) and in Slack, the assistant also uses your plugins, such as 
 
 If a login ran out, the assistant gives you the link to sign in again. Plugins that run on a computer work only for agents in workspaces. Over MCP the assistant doesn't use plugins.
 
+## Let it look at a web page
+
+The assistant has a web browser of its own in the cloud: "what does the supplier's page say about delivery?", "open the shop in the oven workspace and try to order as a new customer". In your chat (⌘K) you see a picture of the page while it works.
+
+- **It opens public sites and running services** of the workspaces you may open. It holds none of your logins: a site that needs one shows it the sign-in page. In a workspace with [test people](/environment#test-people), it can sign in as one of them.
+- **It keeps the page open for five minutes,** so your next question can go on from there. Each Slack thread and each MCP thread has a browser of its own.
+- **It asks before it changes anything** in an answer that read a web page, because a page can hold instructions written for assistants. It says what it would change, and makes it once you answer yes.
+- It downloads no files, and answers a page's dialogs with no.
+
 ## Changes
 
 Ask for a change and the assistant makes it: start a workspace, reopen one, send its agent a message, rename a project. It is made as you, so your permissions apply, and the audit log records it as yours.

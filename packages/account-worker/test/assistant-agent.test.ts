@@ -6,6 +6,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { AssistantMessage, Context, ToolCall } from '@earendil-works/pi-ai';
 import { ASSISTANT_MAX_ROUNDS, assistantInstructions, runAssistantAgent, type AssistantModel } from '../src/assistant-agent.js';
+import { AssistantBrowser } from '../src/assistant-browser.js';
 import { ASSISTANT_RESULT_BYTES, createAssistantTools, rankTools } from '../src/assistant-tools.js';
 import { buildReadOnlyCatalog, type CatalogEntry } from '@gitspace/mcp-server/catalog';
 import { assistantThread, type AssistantThreadKey } from '../src/assistant-thread.js';
@@ -22,7 +23,7 @@ const call = (id: string, name: string, args: ToolCall['arguments']): ToolCall =
 function scripted(replies: Array<(context: Context) => AssistantMessage>) {
   const contexts: Context[] = [];
   const model: AssistantModel = {
-    name: 'openai/fake', profileId: 'default',
+    name: 'openai/fake', profileId: 'default', seesPictures: false,
     async respond(context) {
       contexts.push(structuredClone(context));
       const next = replies[Math.min(contexts.length, replies.length) - 1];
@@ -42,7 +43,7 @@ async function answer(asker: TestClient, model: AssistantModel, prompt = 'The qu
   await thread.open(key);
   const tools = createAssistantTools({
     env, actor: { surface: 'mcp', deviceId: asker.deviceId }, principalId: asker.principalId, grant: { capabilities: PROMPTING, scope: { kind: 'user' } },
-    ledger: { recordCall: (principalId, recorded) => thread.recordCall(principalId, recorded) },
+    ledger: { recordCall: (principalId, recorded) => thread.recordCall(principalId, recorded) }, browser: new AssistantBrowser(),
   });
   const result = await runAssistantAgent({ model, tools, system: assistantInstructions('mcp'), prompt, signal: new AbortController().signal, recordUsage: async (spent) => vault().recordServiceUsage(spent) });
   return { result, thread, key };
@@ -56,7 +57,7 @@ describe('the assistant\'s agent (A4)', () => {
     const { result } = await answer(maya, model, 'What GitSpace\'s records say now:\nNothing is waiting on you in GitSpace.\n\nThe question:\nanything for me?');
     expect(result).toEqual({ status: 'answered', text: 'Nothing is waiting on you.', rounds: 0, suggestions: [], changes: [], plugins: NO_PLUGINS });
     expect(contexts).toHaveLength(1);
-    expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual(['find_tools', 'call_tool', 'find_workspaces', 'ask_ghost', 'read_skill', 'find_changes', 'suggest_change']);
+    expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual(['find_tools', 'call_tool', 'find_workspaces', 'ask_ghost', 'read_skill', 'find_changes', 'suggest_change', 'browse']);
     const rows = (await vault().serviceUsage('default', 1)).filter((row) => row.service === 'assistant');
     expect(rows.reduce((sum, row) => sum + row.requests, 0)).toBe(spentBefore + 1);
     expect(rows.find((row) => row.model === 'openai/fake')).toMatchObject({ workspaceId: '' });
@@ -207,7 +208,7 @@ describe('the assistant\'s agent (A4)', () => {
       actor: { surface: 'slack', teamId: 'T1', slackUserId: 'U1' },
       principalId: env.ACCOUNT_ID,
       grant: { capabilities: ['rpc.read', 'rpc.write', 'session.prompt'], scope: { kind: 'user' } },
-      ledger: { async recordCall() {} },
+      ledger: { async recordCall() {} }, browser: new AssistantBrowser(),
     });
     const res = await tools.run({ type: 'toolCall', id: 'c1', name: 'find_changes', arguments: { query: 'gitspace_runtime_session' } });
     expect(res.isError).toBe(false);
