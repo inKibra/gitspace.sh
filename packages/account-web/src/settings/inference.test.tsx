@@ -297,9 +297,9 @@ it('makes a profile, connects in it, and moves its projects last', async () => {
   expect(new URLSearchParams(window.location.search).get('item')).toBe('new-2');
 });
 
-it('chooses what the assistant answers with, and opens the default profile for a part named alone', async () => {
+it('chooses what personal agents answer with, and opens the default profile for a part named alone', async () => {
   await open('/settings?page=inference');
-  await pick('The assistant’s profile', 'Ovens and shop');
+  await pick('Personal agents’ profile', 'Ovens and shop');
   expect(calls('inference.assistant.set')).toEqual([{ profileId: 'shop', model: null }]);
   await open('/settings?page=inference&part=connections');
   expect(new URLSearchParams(window.location.search).get('item')).toBe('main');

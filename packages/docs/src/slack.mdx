@@ -27,7 +27,7 @@ GitSpace reads messages to answer someone who mentioned or messaged it, and keep
 
 ### Update an older install
 
-An app installed before the assistant could read conversations shows **Reinstall the Slack app** at the top of the page. Until it is updated, @GitSpace answers mentions only, with fixed sentences, and doesn't answer direct messages. Owners and Admins also get **Update GitSpace's Slack app** in their Inbox.
+An app installed before @GitSpace could read conversations shows **Reinstall the Slack app** at the top of the page. Until it is updated, @GitSpace answers mentions only, with fixed sentences, and doesn't answer direct messages. Owners and Admins also get **Update GitSpace's Slack app** in their Inbox.
 
 Choose **Reinstall…**, then **Copy manifest**. In Slack, open the app's settings › **App Manifest**, replace it with the copied manifest and save. Then choose **Reinstall** in GitSpace. Reinstalling keeps channels, links and people.
 
@@ -77,7 +77,7 @@ Your links are listed under **Slack** on **Settings › Profile**. **Unlink** st
 
 Answers only include what you can see in GitSpace: your projects and workspaces, and what is waiting on you. When it answers, @GitSpace reads the thread you asked in (up to 30 messages) or the 15 messages before your question, as context for that one answer.
 
-Questions about what is waiting on you, how a workspace or project is going, or an overview of your projects are answered from GitSpace's records. Lists show 10 lines, then how many more there are. Any other question goes to the [assistant](/assistant), which reads GitSpace as you.
+Questions about what is waiting on you, how a workspace or project is going, or an overview of your projects are answered from GitSpace's records. Lists show 10 lines, then how many more there are. Any other question goes to your [personal agent](/assistant), which reads GitSpace as you.
 
 It also uses [your plugins](/assistant#use-your-plugins), such as Linear or a calendar, once you linked your Slack account. In a channel, what comes from a plugin of your own is shown to you alone, unless you say it may be shared.
 
@@ -97,4 +97,4 @@ A message to a workspace goes to its main conversation. When the agent's turn en
 
 @GitSpace never answers an agent's questions or approves anything for you; you do that in GitSpace. It never puts a secret value in Slack: enter secrets in GitSpace yourself. It doesn't make changes that run on a machine.
 
-The assistant needs a model on the inference profile chosen for it, the team's default until then. Without one, it says so and points to **Settings › Inference**.
+Personal agents need a model on the inference profile chosen for them, the team's default until then. Without one, @GitSpace says so and points to **Settings › Inference**.

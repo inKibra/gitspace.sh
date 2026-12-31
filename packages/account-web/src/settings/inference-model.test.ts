@@ -192,7 +192,7 @@ describe('what a change stops', () => {
     const after = held('Default', allowing(PROVIDERS, 'claude-subscription', ['claude-haiku-5-5'])({ settings: start.settings, roleNotes: {}, ownModels: true }), catalog);
     expect(lostTo(start, after, { on, automations: [report], assistant: 'claude-subscription/claude-opus-5-5', mine: [{ projectId: null, role: 'deep', model: 'claude-subscription/claude-sonnet-5-5' }] })).toEqual([
       { who: 'Main', then: 'uses Gemini Flash · Gemini API', stops: false }, { who: 'Deep', then: 'stops, with nothing to fall back to', stops: true }, { who: 'Nightly report', then: 'can’t run', stops: true },
-      { who: 'Decisions', then: 'the Fast model answers', stops: false }, { who: 'The GitSpace assistant', then: 'uses Main', stops: false }, { who: 'Your own choice', then: 'for Deep goes back to the project’s', stops: false },
+      { who: 'Decisions', then: 'the Fast model answers', stops: false }, { who: 'Personal agents', then: 'use Main', stops: false }, { who: 'Your own choice', then: 'for Deep goes back to the project’s', stops: false },
     ]);
   });
   it('says who stops when a project moves to a profile without its connection or its role', () => {

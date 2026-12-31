@@ -62,7 +62,7 @@ function DeleteDialog({ desk, flow: { profileId }, onClose, onGone }: DialogProp
   }} onClose={onClose}>
     <Text>{used.length ? `${places(names)} ${used.length === 1 ? 'uses' : 'use'} the team’s default, ${to?.name ?? ''}, from the next message.` : 'No project uses it.'}</Text>
     {count ? <Text>{count === 1 ? 'Its connection is' : `Its ${count} connections are`} turned off. Work running on {count === 1 ? 'it' : 'them'} now may fail.</Text> : null}
-    {desk.team.assistant.profileId === profileId ? <Text>The GitSpace assistant uses the team’s default then.</Text> : null}
+    {desk.team.assistant.profileId === profileId ? <Text>Personal agents use the team’s default then.</Text> : null}
     <StopsNote lines={stopping(desk, used.map((projectId) => ({ projectId, to: next })), read?.automations ?? [])} />
     {used.length ? <AutomationsNote read={read} nameOf={desk.nameOf} /> : null}
   </ActionDialog>;
@@ -73,7 +73,7 @@ function DefaultDialog({ desk, flow: { profileId }, onClose }: DialogProps<'rena
   const now = defaultProfile(desk.team), open = desk.open(profileId), name = desk.team.profiles.find(({ id }) => id === profileId)?.name ?? '', runs = open ? runsOn(open.profile, open.on) : null;
   return <ActionDialog id="default-profile" title={`Make ${name} the team’s default?`} label="Make it the default" act={() => closing(desk.act(() => desk.inference.makeDefault(profileId), `${name} is the team’s default.`, now ? () => desk.inference.makeDefault(now.id) : undefined), onClose)} onClose={onClose}>
     <Text>{moving.length ? `${places(moving.map(desk.nameOf))} ${moving.length > 1 ? 'follow' : 'follows'} the default, so ${moving.length > 1 ? 'they use' : 'it uses'} ${name} from the next message.` : 'No project follows the default now.'} New projects use it too. {now?.name} stays, for projects you give it to.</Text>
-    {desk.team.assistant.profileId === null && open ? <Text>The GitSpace assistant follows the default too, so it {runs ? `answers with ${open.profile.catalog.full(runs)}` : 'can’t answer until the team connects something Main uses'}.</Text> : null}
+    {desk.team.assistant.profileId === null && open ? <Text>Personal agents follow the default too, so they {runs ? `answer with ${open.profile.catalog.full(runs)}` : 'can’t answer until the team connects something Main uses'}.</Text> : null}
     <StopsNote lines={stopping(desk, moving.map((projectId) => ({ projectId, to: open })), read?.automations ?? [])} />
     {moving.length ? <AutomationsNote read={read} nameOf={desk.nameOf} /> : null}
   </ActionDialog>;

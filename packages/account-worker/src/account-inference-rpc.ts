@@ -59,7 +59,7 @@ export function teamInferenceProcedures(env: Env, userId: string) {
   });
   const assistant = server.implement(assistantInferenceContract).handler(async ({ input, errors }) => {
     try { return ok(await vault.setAssistantInference(input)); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'choose what the assistant answers with', message: message(error) })); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'choose what personal agents answer with', message: message(error) })); }
   });
   return { team, models, profile: { create, save, default: setDefault, project }, role: { change: role }, assistant: { set: assistant } };
 }

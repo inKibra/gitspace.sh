@@ -169,17 +169,17 @@ it('a Member sees their own plugins and the team’s that are on in their projec
   expect(line()).toContain('Undone.');
 });
 
-it('keeps a plugin of the viewer’s own from their assistant and gives it back, and asks that of no team plugin', async () => {
+it('keeps a plugin of the viewer’s own from their personal agent and gives it back, and asks that of no team plugin', async () => {
   await render('member', 'yours');
   await press(row('team:github'));
-  expect(panel()?.textContent).not.toContain('Your assistant');
+  expect(panel()?.textContent).not.toContain('Your personal agent');
   await press(row('mine:linear'));
-  const use = () => switchFor('Use it in Slack and ⌘K');
+  const use = () => switchFor('Let it use this plugin');
   expect(use()?.getAttribute('aria-checked')).toBe('true');
   await press(use());
   expect(kept).toEqual(['linear']);
   expect(use()?.getAttribute('aria-checked')).toBe('false');
-  expect(line()).toContain('Your assistant no longer uses Linear.');
+  expect(line()).toContain('Your personal agent no longer uses Linear.');
   await click('Undo');
   expect(kept).toEqual([]);
   expect(use()?.getAttribute('aria-checked')).toBe('true');

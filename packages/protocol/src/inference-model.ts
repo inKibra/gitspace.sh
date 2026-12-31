@@ -409,7 +409,7 @@ export function lostTo(before: Held, after: Held, { on, automations, assistant, 
   if (gone(serviceModel('search'))) lost.push({ who: 'Web search', then: 'stops until you choose another model', stops: true });
   if (gone(serviceModel('visionFallback'))) lost.push({ who: 'Reading images', then: 'stops until you choose another model', stops: true });
   if (gone(serviceModel('decisions'))) lost.push({ who: 'Decisions', then: 'the Fast model answers', stops: false });
-  if (gone(assistant)) lost.push({ who: 'The GitSpace assistant', then: 'uses Main', stops: false });
+  if (gone(assistant)) lost.push({ who: 'Personal agents', then: 'use Main', stops: false });
   for (const { role, model } of mine) if (gone(model)) lost.push({ who: 'Your own choice', then: `for ${roleLabel(role)} goes back to the project’s`, stops: false });
   return lost;
 }

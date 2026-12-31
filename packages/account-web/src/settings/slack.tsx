@@ -107,7 +107,7 @@ export function SlackPage({ heading, projects }: Pick<SettingsPageProps, 'projec
           <Row title={<span data-slack-assistant-view="">Slack’s Agents & AI Apps</span>} description={app.assistantView && lacksPanel ? 'It starts once you update the app. Until then direct messages are answered as before.' : 'People can open GitSpace in Slack’s assistant panel, beside a conversation, with three questions to start from.'}>
             <Switch label={app.assistantView ? 'On' : 'Off'} aria-label="Slack’s Agents & AI Apps" checked={app.assistantView} disabled={switching} onToggle={() => void togglePanel()} />
           </Row>
-          <Row title="Assistant model" description="Answers mentions and direct messages. It is chosen on the team’s Inference page.">
+          <Row title="Model" description="What people’s personal agents answer mentions and direct messages with. It is chosen on the team’s Inference page.">
             <Button variant="tertiary" size="compact" onClick={() => { const url = settingsForUrl('inference', null); url.searchParams.set(SETTINGS_PART_PARAM, 'assistant'); navigateProductUrl(url); }}>Choose it under Inference</Button>
           </Row>
         </Rows>

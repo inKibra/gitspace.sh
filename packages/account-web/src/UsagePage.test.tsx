@@ -93,12 +93,12 @@ it('says in one sentence that GitSpace credits are not offered, with no balance 
   expect(credits().querySelector('[role="meter"]')).toBeNull();
 });
 
-it('shows each account’s plan windows and what ghosts, decisions and the assistant spent by project, service and profile, with links to them', async () => {
+it('shows each account’s plan windows and what ghosts, decisions and personal agents spent by project, service and profile, with links to them', async () => {
   const onOpenInference = vi.fn<UsagePageProps['onOpenInference']>();
   const onOpenProject = vi.fn<UsagePageProps['onOpenProject']>();
   await act(() => root.render(<UsagePage profiles={profiles} error={null} credits={NOT_OFFERED} workspaces={[{ id: 'bakery-menu', projectId: 'bakery' }]} projects={[{ id: 'bakery', name: 'Bakery' }]}
     now={NOW} nameOf={nameOf} onOpenInference={onOpenInference} onOpenProject={onOpenProject} />));
-  expect(container.textContent).toContain('1 of 2 plan windows at 90% or more · ghosts, decisions and the assistant $3.75 today, $4.25 in the last 7 days');
+  expect(container.textContent).toContain('1 of 2 plan windows at 90% or more · ghosts, decisions and personal agents $3.75 today, $4.25 in the last 7 days');
   expect(container.querySelector('[role="alert"]')?.textContent).toBe('Broken: providers.list: vault locked');
   const account = container.querySelector<HTMLElement>('[data-usage-account="max"]')!;
   expect(account.textContent).toContain('Claude subscription');

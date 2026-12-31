@@ -184,7 +184,7 @@ export function usePlugins(projects: Projects, { said, failed }: { said(text: st
         const { kept } = await saved(rpcClient.mcp.assistant.set({ connectionId: connection.id, on: to }));
         patch(key, (now) => ({ ...now, assistant: !kept.includes(connection.id) }));
       };
-      void run(key, 'Change what your assistant uses', () => write(on), on ? `Your assistant uses ${connection.label}.` : `Your assistant no longer uses ${connection.label}.`, () => write(!on));
+      void run(key, 'Change what your personal agent uses', () => write(on), on ? `Your personal agent uses ${connection.label}.` : `Your personal agent no longer uses ${connection.label}.`, () => write(!on));
     },
     setTools(plugin, policy, done) {
       const { key, connection } = plugin;

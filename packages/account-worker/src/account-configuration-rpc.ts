@@ -713,13 +713,13 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const assistantPlugins = server.implement(getAssistantPluginsContract).handler(async ({ errors }) => {
     try { return ok({ kept: await acrossRelease(() => principalObject(env.USER_MCP_CONNECTIONS, principalId).keptFromAssistant()) }); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'read which plugins your assistant uses', message: error instanceof Error ? error.message : String(error) })); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read which plugins your personal agent uses', message: error instanceof Error ? error.message : String(error) })); }
   });
   const setAssistantPlugin = server.implement(setAssistantPluginContract).handler(async ({ input, errors }) => {
     try { return ok({ kept: await acrossRelease(() => principalObject(env.USER_MCP_CONNECTIONS, principalId).letAssistantUse(principalId, input.connectionId, input.on)) }); }
     catch (error) {
       if (error instanceof Error && error.name === 'McpConnectionNotFoundError') return err(errors.McpNotFound({ resource: 'connection', id: input.connectionId }));
-      return err(errors.OperationFailed({ operation: 'change which plugins your assistant uses', message: error instanceof Error ? error.message : String(error) }));
+      return err(errors.OperationFailed({ operation: 'change which plugins your personal agent uses', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const listGrants = server.implement(listProjectMcpGrantsContract).handler(async ({ input, errors }) => {

@@ -10,7 +10,7 @@ import { USAGE_HIGH_SHARE, UsageMeter, usedShare } from './provider-usage.js';
 import { accountProviderName } from './provider-views.js';
 import { CreditsUsageSection, type CreditsAnswer } from './GitSpaceCredits.js';
 
-const SERVICE_LABEL: Readonly<Record<ServiceUsageRow['service'], string>> = { ghost: 'Ghosts', decision: 'Decisions', assistant: 'Assistant' };
+const SERVICE_LABEL: Readonly<Record<ServiceUsageRow['service'], string>> = { ghost: 'Ghosts', decision: 'Decisions', assistant: 'Personal agents' };
 /** Days of Service usage the page reads: today (UTC) and the six days before it. */
 export const USAGE_PAGE_DAYS = 7;
 
@@ -127,7 +127,7 @@ export function UsagePage({ profiles, error, credits, workspaces, projects, now,
     {(profiles ?? []).flatMap((profile) => profile.error === null ? [] : [<p key={profile.id} role="alert" className="pb-2 text-caption text-destructive">{profile.name}: {profile.error}</p>])}
     {profiles === undefined ? error ? null : <p className="text-body text-muted-foreground">Reading usage…</p> : <div className="flex flex-col gap-10">
       <p className="text-caption text-muted-foreground">
-        {high} of {limits.length} plan {limits.length === 1 ? 'window' : 'windows'} at {Math.round(USAGE_HIGH_SHARE * 100)}% or more · ghosts, decisions and the assistant {usd(todaySpend)} today, {usd(weekSpend)} in the last {USAGE_PAGE_DAYS} days
+        {high} of {limits.length} plan {limits.length === 1 ? 'window' : 'windows'} at {Math.round(USAGE_HIGH_SHARE * 100)}% or more · ghosts, decisions and personal agents {usd(todaySpend)} today, {usd(weekSpend)} in the last {USAGE_PAGE_DAYS} days
       </p>
       <CreditsUsageSection answer={credits.answer} error={credits.error} now={now} />
       <section className="flex flex-col gap-3" aria-label="Plan usage">
@@ -174,10 +174,10 @@ export function UsagePage({ profiles, error, credits, workspaces, projects, now,
                 : row.actorId === SYSTEM_ACTOR ? { key: SYSTEM_ACTOR, name: 'GitSpace automation' } : { key: row.actorId, name: nameOf(row.actorId) }} />
           </div>}
       </section>
-      <section className="flex flex-col gap-3" aria-label="Ghosts, decisions and the assistant">
+      <section className="flex flex-col gap-3" aria-label="Ghosts, decisions and personal agents">
         <div className="flex flex-col gap-1">
-          <h2 className="text-subtitle font-semibold text-foreground">Ghosts, decisions and the assistant</h2>
-          <p className="text-caption text-muted-foreground">What GitSpace’s own services spent: ghosts’ answers, the Decisions service’s and the GitSpace assistant’s, priced from the model catalog (an estimate, not your bill).</p>
+          <h2 className="text-subtitle font-semibold text-foreground">Ghosts, decisions and personal agents</h2>
+          <p className="text-caption text-muted-foreground">What GitSpace’s own services spent: ghosts’ answers, the Decisions service’s and personal agents’, priced from the model catalog (an estimate, not your bill).</p>
         </div>
         {spent.length === 0 ? <p className="text-caption text-muted-foreground">Nothing spent in the last {USAGE_PAGE_DAYS} days.</p>
           : <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

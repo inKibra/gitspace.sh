@@ -115,7 +115,7 @@ export async function answerQuestion(env: Env, asked: Omit<AssistantQuestion, 'k
     // An answer written by an object that still runs the release before plugins has none.
     const { used, keepPrivate } = ran.plugins ?? { used: [], keepPrivate: false };
     const written = ran.status === 'answered' ? ran.text
-      : ran.status === 'no-model' ? `The assistant needs a model provider to answer this: the inference profile it uses has no model available. An Owner or Admin connects a provider in ${format.link(inferenceProvidersUrl(env), 'Settings › Inference')}.`
+      : ran.status === 'no-model' ? `Your personal agent needs a model provider to answer this: the inference profile it uses has no model available. An Owner or Admin connects a provider in ${format.link(inferenceProvidersUrl(env), 'Settings › Inference')}.`
       : `I could not finish: ${ran.reason}.`;
     const text = used.length === 0 ? written : `${written}\n\n_From ${used.map(({ label, own }) => `${label} (${own ? 'your' : 'the team’s'} login)`).join(' and ')}._`;
     const alone = keepPrivate && asked.publicChannel === true;

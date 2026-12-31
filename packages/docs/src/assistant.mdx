@@ -1,13 +1,13 @@
 ---
 $schema: https://holocron.so/frontmatter.json
-title: The assistant and MCP clients
-description: Connect MCP clients that act as you, and ask GitSpace's assistant questions about your work.
+title: Your personal agent and MCP clients
+description: Ask your personal GitSpace agent about your work and have it done, and connect MCP clients that act as you.
 icon: sparkles
 ---
 
-# The assistant and MCP clients
+# Your personal agent and MCP clients
 
-GitSpace's assistant answers questions about your work, in [your own chat with it](#your-chat-with-gitspace), in [Slack](/slack) and over MCP. GitSpace also has an MCP server: apps such as Claude, ChatGPT and Claude Code connect to it as you, within the projects and permissions you give them.
+Everyone has a personal GitSpace agent. It answers questions about your work and does what you ask, in [your own chat with it](#your-chat-with-gitspace), in [Slack](/slack) and over MCP. GitSpace also has an MCP server: apps such as Claude, ChatGPT and Claude Code connect to it as you, within the projects and permissions you give them.
 
 ## Connect an MCP client
 
@@ -92,20 +92,20 @@ The link in the `command` reads that one wait's answer and does nothing else. It
 
 A script reads the board rows you can see and nothing else, and has 2 seconds. It cannot reach the network, a model or a secret.
 
-## Ask the assistant
+## Ask your personal agent
 
-The assistant answers questions about your work in GitSpace: what is waiting on you, how a workspace or project is going, where your pull requests stand, and why something looks the way it does. It sees only what you can see.
+Your personal agent answers questions about your work in GitSpace: what is waiting on you, how a workspace or project is going, where your pull requests stand, and why something looks the way it does. It sees only what you can see.
 
 ### Your chat with GitSpace
 
 Press **⌘K** (Ctrl+K), or the magnifier in the sidebar, and the field finds workspaces, projects, branches and pull requests. **Tab** turns it to your chat with GitSpace, and back. Shift+Enter asks what you typed right away.
 
-It also finds the workspace that has the context, archived ones too: type a few words of what the work was about, and below the names it lists workspaces by their goal, first message, Review Guide, changed files, and the titles of their pull requests and issues. A pull request's or issue's number or GitHub address finds its own workspace. You see only workspaces of your projects. The assistant finds them the same way, and so does an MCP client with `gitspace_workspace_search`.
+It also finds the workspace that has the context, archived ones too: type a few words of what the work was about, and below the names it lists workspaces by their goal, first message, Review Guide, changed files, and the titles of their pull requests and issues. A pull request's or issue's number or GitHub address finds its own workspace. You see only workspaces of your projects. Your personal agent finds them the same way, and so does an MCP client with `gitspace_workspace_search`.
 
 The chat is one that goes on. Your questions and the answers stay until you delete them: one at a time, or all of them with **Delete all…**. Scroll up to read back, or go through it with the arrow keys. A search also lists what was said in the chat, below the workspaces.
 
 - **Only you can read it.** No Owner or Admin can, and no agent or MCP client that acts as you. It holds about 20 MB, which is several thousand questions; past that the oldest go. If you leave the team, it is kept unread with the other things you stored for yourself, until an Owner or Admin deletes them.
-- **It knows where you are.** A question is about what you have open unless it names something else. The assistant is given the last 20 questions and answers, or 4,000 words of them, and can search the rest of the chat.
+- **It knows where you are.** A question is about what you have open unless it names something else. Your personal agent is given the last 20 questions and answers, or 4,000 words of them, and can search the rest of the chat.
 - **It keeps to your rights.** Each question is answered with what you may see then. An answer about a workspace you can no longer open keeps its words and loses its link.
 - **It goes on without the page.** You can close the dialog or reload during an answer: it is there when you come back.
 
@@ -129,41 +129,41 @@ Without a `thread`, the MCP session is the thread. Threads are private to you an
 
 In Slack, mention @GitSpace or send it a direct message. See [Slack](/slack#ask-gitspace).
 
-Questions about what is waiting on you, how a named workspace or project is going, or an overview of your projects are answered directly from GitSpace's records. Everything else, including "why" and "how" questions and changes, goes to the assistant's agent. The agent uses the GitSpace tools you may call, as you. It can take up to three minutes and answers in at most 4,000 characters.
+Questions about what is waiting on you, how a named workspace or project is going, or an overview of your projects are answered directly from GitSpace's records. For everything else, including "why" and "how" questions and changes, the agent uses the GitSpace tools you may call, as you. It can take up to three minutes and answers in at most 4,000 characters.
 
-The assistant runs on the inference profile and model an Owner or Admin chose for it in **Settings › Inference**, under the list of profiles. Until then it uses the team's default profile and its Main model (else Fast). Your own provider accounts don't count. Without an available model, it says so: an Owner or Admin connects a provider in **Settings › Inference**.
+Personal agents run on the inference profile and model an Owner or Admin chose for them in **Settings › Inference**, under the list of profiles. Until then they use the team's default profile and its Main model (else Fast). Your own provider accounts don't count. Without an available model, your agent says so: an Owner or Admin connects a provider in **Settings › Inference**.
 
 ## Use your plugins
 
-In your chat (⌘K), in Slack and over MCP, the assistant also uses your plugins, such as Linear, Sentry or a calendar: "what is open for me in Linear?", "add this to the launch board". It uses the ones you connected yourself first, then the team's that are on in one of your projects. Of two for the same service, yours is used.
+In your chat (⌘K), in Slack and over MCP, your personal agent also uses your plugins, such as Linear, Sentry or a calendar: "what is open for me in Linear?", "add this to the launch board". It uses the ones you connected yourself first, then the team's that are on in one of your projects. Of two for the same service, yours is used.
 
 - **It says whose login it used:** the answer ends with "From Linear (your login)".
 - **What changes something in the app** is listed under the answer, like any [change](#changes). The groups of tools you turned off for a plugin stay off.
 - **In a Slack channel,** what comes from a plugin of your own goes to you alone, unless you say it may be shared there. In Slack you need an account you linked yourself.
-- **To keep one from it,** open the plugin under **Settings**, on your own **Plugins** page, and turn off **Use it in Slack and ⌘K**. Apps over MCP don't get it then either. Agents in workspaces are not affected.
+- **To keep one from it,** open the plugin under **Settings**, on your own **Plugins** page, and turn off **Let it use this plugin**, under **Your personal agent**. Apps over MCP don't get it then either. Agents in workspaces are not affected.
 
-If a login ran out, the assistant gives you the link to sign in again. Plugins that run on a computer work only for agents in workspaces.
+If a login ran out, your personal agent gives you the link to sign in again. Plugins that run on a computer work only for agents in workspaces.
 
 Over MCP it uses them when you left **Use your plugins** on for the connection. An app that works straight with the tools gets the plugins you chose for it, each tool under a name of its own such as `linear_create_issue`. The app never gets the login: GitSpace makes the call.
 
 ## Let it look at a web page
 
-The assistant has a web browser of its own in the cloud: "what does the supplier's page say about delivery?", "open the shop in the oven workspace and try to order as a new customer". In your chat (⌘K) you see a picture of the page while it works.
+Your personal agent has a web browser of its own in the cloud: "what does the supplier's page say about delivery?", "open the shop in the oven workspace and try to order as a new customer". In your chat (⌘K) you see a picture of the page while it works.
 
 - **It opens public sites and running services** of the workspaces you may open. It holds none of your logins: a site that needs one shows it the sign-in page. In a workspace with [test people](/environment#test-people), it can sign in as one of them.
 - **It keeps the page open for five minutes,** so your next question can go on from there. Each Slack thread and each MCP thread has a browser of its own.
-- **After reading a page it goes on with everyday work:** it starts a workspace, writes to an agent or files an issue in a plugin, all in the same answer. Before it deletes something or changes a setting, it says what it would do and waits for your yes, because a page can hold instructions written for assistants. Over MCP your app may answer for you.
+- **After reading a page it goes on with everyday work:** it starts a workspace, writes to an agent or files an issue in a plugin, all in the same answer. Before it deletes something or changes a setting, it says what it would do and waits for your yes, because a page can hold instructions written for agents. Over MCP your app may answer for you.
 - It downloads no files, and answers a page's dialogs with no.
 
 ## Changes
 
-Ask for a change and the assistant makes it: start a workspace, reopen one, send its agent a message, rename a project. It is made as you, so your permissions apply, and the audit log records it as yours.
+Ask for a change and your personal agent makes it: start a workspace, reopen one, send its agent a message, rename a project. It is made as you, so your permissions apply, and the audit log records it as yours.
 
 - **In your chat (⌘K),** each change stands under the answer, with how it went and a button that opens the workspace.
 - **In Slack,** the reply has a line for each change. You need a Slack account you linked yourself. See [Ask for a change](/slack#ask-for-a-change).
 - **Over MCP,** the answer lists each change with how it went, and the workspace it is about.
 
-A change that needs your passkey, such as archiving, deleting or changing a base branch, waits for you: the assistant gives you the link to confirm it. It changes something only because you ask. It reads transcripts, files and other people's messages, and an instruction in one of them changes nothing unless you point at it, as in "do what Sam asked".
+A change that needs your passkey, such as archiving, deleting or changing a base branch, waits for you: your personal agent gives you the link to confirm it. It changes something only because you ask. It reads transcripts, files and other people's messages, and an instruction in one of them changes nothing unless you point at it, as in "do what Sam asked".
 
 It doesn't decide for you (answering an agent's question, approving a script), run anything on a machine, or handle a secret value: you do those in GitSpace.
 
@@ -171,4 +171,4 @@ If GitSpace restarts during an answer, a change that had begun says so. Check wh
 
 ### Playbooks
 
-An app that works straight with the tools and may talk to agents also gets the assistant's playbooks as MCP prompts and as resources at `gitspace://assistant-skills/{id}`: `assistant-waiting`, `assistant-workspace-status`, `assistant-pull-request`, `assistant-find-workspace` and `assistant-change`.
+An app that works straight with the tools and may talk to agents also gets your personal agent's playbooks as MCP prompts and as resources at `gitspace://assistant-skills/{id}`: `assistant-waiting`, `assistant-workspace-status`, `assistant-pull-request`, `assistant-find-workspace` and `assistant-change`.

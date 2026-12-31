@@ -89,7 +89,7 @@ function ProfilesList({ desk, project, onOpen, onFlow }: { desk: Desk; project: 
   </>;
 }
 
-/** What the GitSpace assistant answers with. It runs on the team's connections only. */
+/** What people's personal agents answer with. They run on the team's connections only. */
 function AssistantRow({ desk }: { desk: Desk }) {
   const { team, inference } = desk, { profileId, model, then } = team.assistant, id = profileId ?? team.defaultProfileId, open = desk.open(id), spent = useServiceSpending(id)('assistant');
   const [busy, setBusy] = useState(false);
@@ -100,16 +100,16 @@ function AssistantRow({ desk }: { desk: Desk }) {
   };
   const main = open ? runsOn(open.profile, open.on) : null, own = open && model !== null ? [model, ...then].find((name) => allows(open.profile, name) && open.on(providerOf(name))) ?? null : null, now = own ?? main;
   const wanted = open ? model ?? mainModel(open.profile) : null;
-  const warn = !open ? null : now === null ? wanted ? `It can’t answer: the team’s ${open.profile.catalog.provider(providerOf(wanted)).name} isn’t connected now.` : 'It can’t answer: that profile has nothing connected.'
-    : model !== null && own === null ? `It uses ${open.profile.catalog.full(now)} until ${open.profile.catalog.full(model)} can be used.` : null;
-  return <section aria-label="The GitSpace assistant" id={partId('assistant')} tabIndex={-1} className="mt-7 scroll-mt-4 outline-none"><Rows label="The GitSpace assistant"><Row title="The GitSpace assistant uses" description={<span className="flex flex-col gap-0.5">
-    <span>It answers people in Slack, and in apps such as Claude or ChatGPT.{spent ? ` ${spent}.` : ''}</span>
+  const warn = !open ? null : now === null ? wanted ? `They can’t answer: the team’s ${open.profile.catalog.provider(providerOf(wanted)).name} isn’t connected now.` : 'They can’t answer: that profile has nothing connected.'
+    : model !== null && own === null ? `They use ${open.profile.catalog.full(now)} until ${open.profile.catalog.full(model)} can be used.` : null;
+  return <section aria-label="Personal agents" id={partId('assistant')} tabIndex={-1} className="mt-7 scroll-mt-4 outline-none"><Rows label="Personal agents"><Row title="Personal agents use" description={<span className="flex flex-col gap-0.5">
+    <span>Everyone’s own agent answers them in ⌘K, in Slack, and through apps such as Claude or ChatGPT.{spent ? ` ${spent}.` : ''}</span>
     {warn ? <Warned>{warn}</Warned> : null}
   </span>}>
     <span className="flex w-80 flex-col gap-1.5 max-md:w-full">
-      <Choose label="The assistant’s profile" disabled={busy} value={profileId ?? ''} choices={profileChoices(desk)} onChange={(next) => void set(next || null, null, `The assistant uses ${(next ? team.profiles.find((profile) => profile.id === next) : defaultProfile(team))?.name ?? 'the team’s default'}.`)} />
-      {open ? <ModelSelect label="The assistant’s model" disabled={busy} value={model ?? ''} models={allowedModels(open.profile)} catalog={open.profile.catalog} can={open.on} none={`Main${main ? `: ${open.profile.catalog.full(main)}` : ''}`} first={[{ value: '', label: `Main${main ? `: ${open.profile.catalog.full(main)}` : ''}` }]}
-        onChange={(next) => void set(profileId, next || null, `The assistant answers with ${next ? open.profile.catalog.full(next) : 'its profile’s Main'}.`)} /> : null}
+      <Choose label="Personal agents’ profile" disabled={busy} value={profileId ?? ''} choices={profileChoices(desk)} onChange={(next) => void set(next || null, null, `Personal agents use ${(next ? team.profiles.find((profile) => profile.id === next) : defaultProfile(team))?.name ?? 'the team’s default'}.`)} />
+      {open ? <ModelSelect label="Personal agents’ model" disabled={busy} value={model ?? ''} models={allowedModels(open.profile)} catalog={open.profile.catalog} can={open.on} none={`Main${main ? `: ${open.profile.catalog.full(main)}` : ''}`} first={[{ value: '', label: `Main${main ? `: ${open.profile.catalog.full(main)}` : ''}` }]}
+        onChange={(next) => void set(profileId, next || null, `Personal agents answer with ${next ? open.profile.catalog.full(next) : 'their profile’s Main'}.`)} /> : null}
     </span>
   </Row></Rows></section>;
 }

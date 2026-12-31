@@ -48,7 +48,7 @@ export function slackCloudProcedures(env: Env, principalId: string, currentDevic
   });
   const setModel = server.implement(slackModelSetContract).handler(async ({ input, errors }) => {
     try { return ok(await acrossRelease(() => vault().setSlackAssistantModel(input))); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'change Slack’s assistant model', message: message(error) })); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'change the model @GitSpace answers with in Slack', message: message(error) })); }
   });
   const links = server.implement(slackLinksGetContract).handler(async ({ errors }) => {
     try { return ok(await acrossRelease(() => vault().slackLinks(principalId))); }
