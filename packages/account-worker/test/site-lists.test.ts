@@ -97,11 +97,22 @@ it('a person’s own Chrome opens what both lists have; “always” adds what t
 
 it('somebody whose Chrome was approved for the project before there were lists goes on as before, unasked', async () => {
   const { projectId, mina, sam } = await people();
-  await env.RELAY.getByName(env.RELAY_NAME).browserApprovedBeforeLists(sam.principalId);
-  await runInDurableObject(env.RELAY.getByName(env.RELAY_NAME), async (_instance, state) => { await state.storage.put('browser.relay.approved-before-lists', [{ owner: sam.principalId, projectId }]); });
+  const relay = env.RELAY.getByName(env.RELAY_NAME), pairingId = crypto.randomUUID(), forgotten = crypto.randomUUID(), other = crypto.randomUUID();
+  const trust = await env.ACCOUNT_STATE.getByName(env.ACCOUNT_ID).browserTrust();
+  const paired = (owner: string | null, id: string) => ({ pairingId: id, generation: 2, trust, ownerPrincipal: owner, state: 'confirmed', code: null, expiresAt: null, publicKey: 'key', note: '' });
+  await runInDurableObject(relay, async (_instance, state) => {
+    await state.storage.delete('browser.relay.approved-before-lists');
+    await state.storage.put('browser.relay.pairings', { pairings: [paired(sam.principalId, pairingId), paired(null, other), paired(mina.principalId, forgotten)] });
+    // A row from long ago, which nothing reads any more, keeps nobody from going on.
+    await state.storage.put('browser.relay.project:long-gone', { approvals: 'unknown' });
+    // Mina's Chrome was paired again since: its old approval counts for nothing.
+    await state.storage.put(`browser.relay.project:${projectId}`, { revision: 1, defaultPairingId: null, approvals: [{ pairingId, powers: [], generation: 2, approvalId: crypto.randomUUID() }, { pairingId: other, powers: [], generation: 2, approvalId: crypto.randomUUID() }, { pairingId: forgotten, powers: [], generation: 1, approvalId: crypto.randomUUID() }] });
+  });
   await value(ProjectList, mina, 'projects.sites.put', { projectId, pattern: 'orders.example', level: 'full', app: false });
+  const of = async (person: Person) => (await value(OwnList, person, 'settings.sites.get', {})).projects.find(({ id }) => id === projectId);
   expect(patterns(await chromeSites(env, projectId, sam.principalId, [{ pattern: 'orders.example' }]))).toEqual(['orders.example']);
-  expect((await value(OwnList, sam, 'settings.sites.get', {})).projects.find(({ id }) => id === projectId)).toMatchObject({ always: true, offer: false, missing: [] });
+  expect(await of(sam)).toMatchObject({ always: true, offer: false, missing: [] });
+  expect(await of(mina)).toMatchObject({ always: false, offer: true, missing: [{ pattern: 'orders.example' }] });
 });
 
 it('an agent’s question: whose Chrome it is may open the site where the project allows it, else asks a Lead, whose decision the agent hears', async () => {

@@ -1122,7 +1122,8 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     let kept = schema.optional().parse(await this.ctx.storage.get(key));
     if (kept === undefined) {
       const { pairings } = await this.registry(), prefix = 'browser.relay.project:';
-      kept = [...await this.ctx.storage.list({ prefix })].flatMap(([name, stored]) => ProjectSettings.parse(stored).approvals.flatMap(({ pairingId, generation }) => {
+      // A project whose row can't be read has nobody to keep.
+      kept = [...await this.ctx.storage.list({ prefix })].flatMap(([name, stored]) => (ProjectSettings.safeParse(stored).data?.approvals ?? []).flatMap(({ pairingId, generation }) => {
         const person = pairings.find(pairing => pairing.pairingId === pairingId && pairing.generation === generation)?.ownerPrincipal ?? null;
         return person === null ? [] : [{ owner: person, projectId: name.slice(prefix.length) }];
       }));

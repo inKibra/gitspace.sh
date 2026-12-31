@@ -97,7 +97,7 @@ function OpenSite({ question, site, sites, viewer, onDecided }: { question: Runt
       {said(`${name} doesn’t allow it. A Lead has to.`)}{refused}
     </Card>;
     case 'asked': return <Card title={`${leadsAsked(leads)}.`} actions={instead}>
-      {said(`The agent goes on with other work, and opens ${host} once it is allowed.`)}{refused}
+      {said(`The agent waits, and goes on by itself once ${host} is allowed.`)}{refused}
     </Card>;
   }
 }
