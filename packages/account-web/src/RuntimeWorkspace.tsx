@@ -336,7 +336,12 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, inspectionSaved = 
       await take?.();
       const response = await rpcClient.runtime.answer({ ...identity, questionId, answer });
       if (response.status === 'error') throw response.error;
-    } }), [snapshot.questions, sessionCommand, identity, take]);
+    },
+    sites: { projectId: identity.projectId, projectName: inspection.project.name, answer: async (questionId, answer, level) => {
+      await take?.();
+      const response = await rpcClient.projects.sites.answer({ ...identity, questionId, answer, level });
+      if (response.status === 'error') throw response.error;
+    } } }), [snapshot.questions, sessionCommand, identity, inspection.project.name, take]);
   const servicesBridge = useMemo<WorkspaceServicesBridge>(() => {
     type ListedMachine = Extract<RuntimeServiceResult, { op: 'list' }>['machines'][number];
     const flatten = (machines: readonly ListedMachine[]): WorkspaceServiceRecord[] =>

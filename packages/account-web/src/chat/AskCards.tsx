@@ -19,6 +19,7 @@ import { TakeoverCard } from '../TakeoverCard.js';
 import { SecureInputCard } from '../SecureInputCard.js';
 import { McpElicitationCard } from '../McpElicitationCard.js';
 import { CodemodeApprovalCard } from '../codemode/CodemodeApprovalCard.js';
+import { SiteCard } from './SiteCard.js';
 import { ToolGroup } from './ToolGroup.js';
 import type { ItemInteractionProps, TranscriptItemState } from './TranscriptItemView.js';
 import type { TurnTranscriptProps } from './TurnTranscript.js';
@@ -399,6 +400,14 @@ export function AskSecureInputCall({ block, state, onStateChange }: { block: Too
   const cards = useContext(QuestionCardsContext);
   const question = cards?.questions.find(item => item.kind === 'secure-input' && item.secureInput?.callId === block.toolCallId);
   return cards && question?.secureInput ? <HoldersCard question={question}><SecureInputCard question={question} card={question.secureInput} cards={cards} /></HoldersCard> : <ToolGroup calls={[{ block, complete: true }]} state={state} onStateChange={onStateChange} />;
+}
+
+/** An ask_site call shows as its card while the workspace has the card's question; otherwise (a refusal, another surface)
+ * as the tool call it is. */
+export function AskSiteCall({ block, state, onStateChange }: { block: ToolCallBlock } & ItemInteractionProps) {
+  const cards = useContext(QuestionCardsContext);
+  const question = cards?.questions.find(item => item.site?.callId === block.toolCallId);
+  return cards?.sites && question?.site ? <HoldersCard question={question}><SiteCard question={question} site={question.site} sites={cards.sites} /></HoldersCard> : <ToolGroup calls={[{ block, complete: true }]} state={state} onStateChange={onStateChange} />;
 }
 
 /** A tool call a person's MCP server paused for input (the script's codemode call, or a direct MCP call) shows as the

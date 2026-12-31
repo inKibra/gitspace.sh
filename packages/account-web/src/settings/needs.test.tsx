@@ -147,3 +147,19 @@ it('opens the workspace a row is about', async () => {
   const url = new URL(window.location.href);
   expect([url.pathname, url.searchParams.get('project'), url.searchParams.get('workspace'), url.searchParams.get('do')]).toEqual(['/', 'ovens', 'menu', null]);
 });
+
+it('leads a proposed site to its project’s own settings, and sites the viewer lacks to their list; a Chrome’s row leaves that list', async () => {
+  await show([
+    need('Sam proposes reviews.example', { page: 'project-sites', projectIds: ['riverbend'], item: 'reviews.example', action: { label: 'Decide…', does: 'site' } }),
+    need('Two sites you don’t allow', { page: 'my-browsers', projectIds: ['riverbend'], item: 'riverbend', action: { label: 'Choose…', does: 'sites' } }),
+    need('A Chrome answered', { page: 'my-browsers', item: 'laptop', action: { label: 'Check…', does: 'check' } }),
+  ], 'needs');
+  expect(container.querySelector('[data-need="Sam proposes reviews.example"]')?.textContent).toContain('Riverbend Bakery · Project settings › Sites');
+  const at = () => Object.fromEntries(new URLSearchParams(window.location.search));
+  await press(button('Choose… Two sites you don’t allow'));
+  expect(at()).toEqual({ page: 'my-browsers', part: 'sites', item: 'riverbend', do: 'sites' });
+  await press(button('Check… A Chrome answered'));
+  expect(at()).toEqual({ page: 'my-browsers', item: 'laptop', do: 'check' });
+  await press(button('Decide… Sam proposes reviews.example'));
+  expect(at()).toEqual({ project: 'riverbend', page: 'sites', item: 'reviews.example', do: 'site' });
+});

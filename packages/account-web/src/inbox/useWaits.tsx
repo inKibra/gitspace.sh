@@ -1,5 +1,5 @@
 import { useContext, useMemo, type ReactNode } from 'react';
-import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
+import { RuntimeIdentitySchema, SITE_CHOICES } from '@gitspace/protocol-runtime';
 import { rpcClient } from '../rpc-client.js';
 import { InboxSourcesContext } from './data.js';
 import type { InboxLine } from './lines.js';
@@ -14,12 +14,14 @@ export interface Waits { lines: readonly InboxLine[]; asks: ReadonlyMap<string, 
 const CARD_CHOICES = 3;
 /** A choice this long may be cut (`WaitingChoicesSchema`), and a cut one is no answer. */
 const CUT_AT = 80;
+/** The choices of a question about a site. They leave out allowing it, which only its own card offers. */
+const SITE_ONLY: readonly string[] = Object.values(SITE_CHOICES);
 
 function Read({ children }: { children(waits: Waits): ReactNode }) {
   const { lines } = useInbox(null), rows = useContext(InboxSourcesContext)?.rows;
   const waits = useMemo((): Waits => ({ lines, asks: new Map((rows ?? []).flatMap((row): [string, CardAsk][] => {
     const asked = row.waiting?.items.filter((item) => 'conversation' in item && item.conversation.agent === null) ?? [], [item] = asked;
-    return item?.kind === 'ask' && item.choices.length > 0 && item.choices.length <= CARD_CHOICES && item.choices.every((choice) => choice.length < CUT_AT) ? [[row.workspaceId, { questionId: item.key, choices: item.choices }]] : [];
+    return item?.kind === 'ask' && item.choices.length > 0 && item.choices.length <= CARD_CHOICES && item.choices.every((choice) => choice.length < CUT_AT) && !item.choices.every((choice) => SITE_ONLY.includes(choice)) ? [[row.workspaceId, { questionId: item.key, choices: item.choices }]] : [];
   })) }), [lines, rows]);
   return <>{children(waits)}</>;
 }

@@ -15,7 +15,6 @@ The page has these sections:
 | --- | --- |
 | **Proposals** | Changes waiting for a decision. Shown only while one is open. |
 | **Instructions** | "How to work on this project", in Markdown. |
-| **Browser origins** | The sites the project's agent browsers may be approved for. |
 | **Command environment** | PATH entries and plain environment variables for agent commands, services and terminals. |
 | **Signed callers** | Routes of workspace services that webhook senders and apps may call with a credential. |
 | **Machine profiles** | The [machine profiles](#machine-profiles) the project's work needs, and which machines are ready for them. |
@@ -23,7 +22,7 @@ The page has these sections:
 | **Approved scripts** | Scripts approved for this project. See [Approvals](/approvals). |
 | **Workspace setup** | How the project's workspaces are set up today. |
 
-Browser origins, command environment, signed callers and machine profiles appear once a revision is saved. Until then, workspaces read them from the repository's `.gitspace/` files. See [What changes with the first revision](#what-changes-with-the-first-revision).
+Command environment, signed callers and machine profiles appear once a revision is saved. Until then, workspaces read them from the repository's `.gitspace/` files. See [What changes with the first revision](#what-changes-with-the-first-revision).
 
 ## Who edits
 
@@ -71,15 +70,24 @@ Personal preferences are separate: each person sets theirs under **Settings › 
 
 ### Import from the repository
 
-The first time someone with a role in the project opens the page, GitSpace reads the project's first repository at its base branch and proposes a revision from `AGENTS.md`, `CLAUDE.md` and `.gitspace/`: their text goes into the Instructions, and the bundle's browser origins, terminal section and service routes into the other sections. The proposal shows as **Imported** in History and is decided like any other.
+The first time someone with a role in the project opens the page, GitSpace reads the project's first repository at its base branch and proposes a revision from `AGENTS.md`, `CLAUDE.md` and `.gitspace/`: their text goes into the Instructions, and the bundle's terminal section and service routes into the other sections. The proposal shows as **Imported** in History and is decided like any other.
 
 Checks, setup scripts, values and secret names found there are listed as suggestions; nothing is made from them. Add machine profiles and secrets for them yourself. Cloud lifecycle scripts, profiles other than `base`, and repositories after the first are not imported.
 
 GitSpace doesn't read the repository again on its own. **Import from AGENTS.md or CLAUDE.md** proposes a fresh import at any time, once the previous import's proposal is decided.
 
-## Browser origins
+## Sites in Chrome
 
-One host pattern per line: `example.com`, `*.example.com` or `*`. Declaring a site doesn't approve it. A person approves each site in the workspace's **Inspector › Environment** under **Browser access**, for the project or one workspace, at a level: **Read**, **Interact** or **Full**.
+Agents work in the cloud browser, which opens every site and has nobody's logins. For a page that needs a login of yours they can use your own Chrome, but only on sites you and the project agreed on:
+
+- **The project's list** is under **Project settings › Sites**. A Lead, Owner or Admin adds a site and it is allowed at once; anybody else proposes it, and they decide. Each site has a level: **Look only**, **Click and type** or **Run scripts too**. Write a site as `example.com` or `*.example.com`. The addresses of a workspace's own services are always allowed.
+- **Your own list** is under **Settings › Browsers › Sites**. Your Chrome opens a site only when both lists have it. When you join a project, GitSpace offers you its sites and can add those it allows later by itself.
+
+A team Chrome goes by the project's list alone.
+
+When an agent needs a site that is missing, it asks in the chat. You add it to your list there, and to the project's if you may; otherwise a Lead is asked, and the agent goes on once they decide. You can also send it to the cloud browser.
+
+Sites that a repository's `.gitspace/bundle.json` or an imported Environment names under `browser.origins` appear as proposals.
 
 ## Command environment
 
@@ -174,9 +182,9 @@ A project moves to the Environment model the first time a revision is saved or a
 
 - The repository's `workspace/materialize`, `cloud/provision`, `workspace/dematerialize` and `cloud/destroy` scripts no longer run. A request to run one is refused.
 - The repository's `checks` and `machine/prepare` scripts are replaced by the checks and setup of the project's machine profiles, which run only where their version is approved.
-- Browser origins, the command environment and signed-caller routes come from the revision, not `.gitspace/bundle.json` or `.gitspace/services.json`.
+- The command environment and signed-caller routes come from the revision, not `.gitspace/bundle.json` or `.gitspace/services.json`.
 - Anything that needs a secret runs as an [approved script](/approvals).
 
-Services declared in `.gitspace/services.json`, browser-site and signed-caller approvals, unlocked secrets, and workspace values keep working. A workspace that still holds live cloud resources recorded by `cloud/provision` keeps the repository's lifecycle until those resources are destroyed, so you can retire them with its `cloud/destroy` script.
+Services declared in `.gitspace/services.json`, the project's [sites](#sites-in-chrome), signed-caller approvals, unlocked secrets, and workspace values keep working. A workspace that still holds live cloud resources recorded by `cloud/provision` keeps the repository's lifecycle until those resources are destroyed, so you can retire them with its `cloud/destroy` script.
 
 Projects without a saved revision keep the repository's `.gitspace/` lifecycle. See [Workspace lifecycle](/workspace-lifecycle) and the [lifecycle reference](/lifecycle-reference).

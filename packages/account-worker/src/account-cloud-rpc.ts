@@ -64,6 +64,7 @@ import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { aiOffers } from './ai-offer.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { firstStepsProcedures } from './account-first-steps-rpc.js';
+import { siteProcedures } from './account-sites-rpc.js';
 import { onboardingProcedures } from './account-onboarding-rpc.js';
 import { squareProcedures } from './account-square-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
@@ -672,6 +673,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   const lifecycle = workspaceLifecycleCloudProcedures(env, userId, viewer);
   const onboarding = onboardingProcedures(env, userId, viewer, bot, through);
   const teamRpc = teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }, confirmation, confirmingInvite);
+  const sites = siteProcedures(env, userId, viewer);
   return server.router({
     runtime: runtimeCloudProcedures(env, userId, deviceId, viewer, currentDevice),
     inference: { list: inferenceList, create: inferenceCreate, update: inferenceUpdate, delete: inferenceDelete, assign: inferenceAssign, ...teamInferenceProcedures(env, userId) },
@@ -679,13 +681,13 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     secrets: configuration.secrets, configuration: configuration.configuration, skills: configuration.skills, automations: configuration.automations, spaceApi: configuration.spaceApi,
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     mail: mailCloudProcedures(env, userId, viewer, currentDevice),
-    settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences }, steps: firstStepsProcedures(env, userId, viewer, bot), square: squareProcedures(env, userId, viewer, bot), joining: onboarding.joining },
+    settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences }, steps: firstStepsProcedures(env, userId, viewer, bot), sites: sites.own, square: squareProcedures(env, userId, viewer, bot), joining: onboarding.joining },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, openWith, pin, stackStatus, search: searchProcedure(env, viewer, scope), peek: peekProcedure(env, userId, viewer), saves: saveTimesProcedures(env, userId, viewer), handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), data: workspaceDataProcedures(env, userId, viewer), review: reviewCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished, launchRelease: deploymentLaunchRelease },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot), models: personModelProcedures(env, userId, principalId) },
-    ...teamRpc, team: { ...teamRpc.team, onboarding: onboarding.team },
+    ...teamRpc, team: { ...teamRpc.team, onboarding: onboarding.team }, projects: { ...teamRpc.projects, sites: sites.project },
     ...boardCloudProcedures(env, viewer, scope, deviceId),
     ...needsYouCloudProcedures(env, userId, viewer),
     scripts: scriptCloudProcedures(env, userId, viewer, through, confirmation),

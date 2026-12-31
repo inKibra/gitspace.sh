@@ -5,7 +5,8 @@ import { imageReference } from '@gitspace/protocol-runtime/image-reference';
 import { z } from 'zod';
 import { APPROVE, REJECT, type AskAnswerSource } from '@gitspace/blocks';
 import { canonicalJson, isToolResultReference, parseToolResultReference, RuntimeDispatchSelectionSchema, RuntimeIdentitySchema, RuntimeJsonSchema, RuntimeToolDispatchSchema, RuntimeToolResultRequestSchema, RuntimeToolResultSchema, type RuntimeAttachment, type RuntimeSnapshot, type RuntimeToolResult, type RuntimeToolDispatch, type WorkspaceBoardRow } from '@gitspace/protocol-runtime';
-import { LifecycleMutationSchema, approvedBrowserSites, lifecyclePhaseRetired, projectEnvironmentState, retiredLifecyclePhaseError, type LifecycleRun } from '@gitspace/protocol-environment';
+import { LifecycleMutationSchema, lifecyclePhaseRetired, projectEnvironmentState, retiredLifecyclePhaseError, workspaceBrowserSites, type LifecycleRun } from '@gitspace/protocol-environment';
+import { chromeSites, projectSites } from './chrome-sites.js';
 import { askMachineProfileDecisions, lifecycleRetired } from './machine-profiles.js';
 import type { WorkspaceEnvironment } from './space-environment.js';
 import { lifecycleApprovalRequest } from './lifecycle-approval-card.js';
@@ -306,17 +307,13 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     storage: ctx.storage, env, identity, runtime: options.runtime,
     selectExecution: async (args, candidates) => readyMachine(args, null, candidates),
     services: () => authority().workspaceServices(identity.workspaceId),
-    approvedSites: async () => {
-      const { state, source } = await options.environment.refreshBrowserOrigins(identity);
-      return { sites: approvedBrowserSites(state), source };
-    },
-    siteApprover: async (conversationId, source) => {
+    approvedSites: () => options.environment.refreshBrowserOrigins(identity),
+    sitesInChrome: (owner, sites) => chromeSites(env, identity.projectId, owner, sites),
+    siteApprovers: async (conversationId) => {
       const actor = await actingFor(ctx.storage, conversationId);
-      const action = source.kind === 'environment' ? 'project.settings' : 'environment.approve';
-      if (!actor.system && await principalRefusal(env, actor.principalId, identity.projectId, action) === null) return 'the user';
+      if (!actor.system && await principalRefusal(env, actor.principalId, identity.projectId, 'project.settings') === null) return null;
       const people = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople();
-      const names = oneOf(await whoMay(env, env.ACCOUNT_ID, people, { projectId: identity.projectId, may: { project: action }, except: actor.system ? null : actor.principalId }));
-      return actor.system ? names : `${names} (${await personName(actor.principalId) || 'the person you work for'} can’t approve sites here, so tell them whom to ask)`;
+      return oneOf(await whoMay(env, env.ACCOUNT_ID, people, { projectId: identity.projectId, may: { project: 'project.settings' }, except: null }));
     },
     groupName: async () => {
       const project = await authority().getProject();
@@ -750,7 +747,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     if (method === 'get') {
       const lifecycle = await options.environment.currentLifecycleState(identity);
       lifecycle.values.global = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).getEnvironmentValues();
-      return completed(input, projectEnvironmentState(lifecycle, (await acrossRelease(() => authority().currentEnvironment()))?.n ?? null, await lifecycleRetired(env, identity.projectId, lifecycle)));
+      const [current, retired, listed] = await Promise.all([acrossRelease(() => authority().currentEnvironment()), lifecycleRetired(env, identity.projectId, lifecycle), projectSites(env, env.ACCOUNT_ID, identity.projectId)]);
+      return completed(input, { ...projectEnvironmentState(lifecycle, current?.n ?? null, retired), browserSites: workspaceBrowserSites(lifecycle, listed.filter(site => !site.proposed)) });
     }
     if (method === 'runLog' || method === 'log') {
       const request = args;
@@ -1844,7 +1842,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   }
   return {
     browser: browser.manage,
-    tools: { invoke: async input => redactResult(await invoke(input)), prepareBrowser: browser.prepare, takeoverTab: browser.takeoverTab, secureInput: browser.secureInput, fillSecret: browser.fillSecret, images: options.images,
+    tools: { invoke: async input => redactResult(await invoke(input)), prepareBrowser: browser.prepare, takeoverTab: browser.takeoverTab, secureInput: browser.secureInput, fillSecret: browser.fillSecret, askSite: browser.askSite, images: options.images,
       // The project agent's turns carry the workspace board; a workspace agent's carry its stack board while it heads a
       // stack, and start with a Base line when its base changed, read from the cloud whether its checkout is there or on
       // a machine.

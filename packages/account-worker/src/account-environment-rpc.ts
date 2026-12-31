@@ -1,4 +1,5 @@
 import { accountObject } from './account-objects.js';
+import { projectSites } from './chrome-sites.js';
 import { readEnvironmentImport } from './environment-import.js';
 import { lifecycleRetired } from './machine-profiles.js';
 import type { EnvironmentRevisionChange, ProjectViewer } from './project-authority.js';
@@ -8,7 +9,7 @@ import { projectRefusal } from './runtime-access.js';
 import { secretUser, shellsReaching } from './secret-delivery.js';
 import { SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
 import {
-  executionHash, browserOriginHash, projectEnvironmentState, EnvironmentError, environmentFailure, parseEnvironmentBundleJson, LifecycleMutationSchema,
+  executionHash, browserOriginHash, projectEnvironmentState, workspaceBrowserSites, EnvironmentError, environmentFailure, parseEnvironmentBundleJson, LifecycleMutationSchema,
   assertLifecycleCommandAuthorized, isLifecycleRunActive, parseLifecycleRunRequest, ServiceTokenRequestSchema, type LifecycleMutation, type LifecycleRunRequest, type LifecycleState,
 } from '@gitspace/protocol-environment';
 import { deviceCanAdminister, projectRepositories, type GitSpaceRpcContext, type VerifiedDevice } from '@gitspace/protocol';
@@ -86,7 +87,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     const workspaceId = spaceId === lifecycle.projectId ? null : spaceId;
     const secrets = accountObject(env.PROJECT_SECRETS, userId);
     const user = await secretUser(env, userId, { principalId, projectId: lifecycle.projectId, workspaceId });
-    const [global, metadata, asked, shells, offers, current, retired] = await Promise.all([
+    const [global, metadata, asked, shells, offers, current, retired, listed] = await Promise.all([
       projects.getEnvironmentValues(),
       secrets.listEffective(lifecycle.projectId, workspaceId, user),
       acrossRelease(() => secrets.askedStates(lifecycle.projectId, principalId, user.actor)),
@@ -94,11 +95,14 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
       acrossRelease(() => secrets.shellOffers(lifecycle.projectId, spaceId, { ...user, actor: { ...user.actor, device: 'browser' } })),
       acrossRelease(() => accountObject(env.PROJECT_AUTHORITY, `${userId}:${lifecycle.projectId}`).currentEnvironment()),
       lifecycleRetired(env, lifecycle.projectId, lifecycle),
+      projectSites(env, userId, lifecycle.projectId),
     ]);
     const open = shells.length > 0 ? await openShells(lifecycle.projectId, spaceId, shells) : [];
     lifecycle.values.global = global;
+    const allowed = listed.filter((site) => !site.proposed);
     return {
       ...projectEnvironmentState(lifecycle, current?.n ?? null, retired),
+      browserSites: await Promise.all(workspaceBrowserSites(lifecycle, allowed).map(async ({ pattern, level }) => ({ pattern, state: 'approved' as const, hash: await browserOriginHash(pattern), level }))),
       configuredSecrets: metadata.map((secret) => secret.name),
       secretMetadata: metadata,
       askedSecrets: asked,
@@ -170,13 +174,10 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     if (input.approved) {
       const state = await currentState(spaceId);
       const origin = state.browserOrigins.find((entry) => entry.hash === input.executionHash);
-      if (origin) {
-        if (await browserOriginHash(origin.pattern) !== origin.hash) throw new EnvironmentError('ContentChanged', 'Browser origin does not match its content hash');
-      } else {
-        const execution = state.executions.find((entry) => entry.hash === input.executionHash);
-        if (!execution) throw new EnvironmentError('ContentChanged', 'Refresh the environment and review current content before approving');
-        if (await executionHash({ kind: execution.kind, command: execution.content }) !== execution.hash) throw new EnvironmentError('ContentChanged', 'Execution preview does not match its content hash');
-      }
+      if (origin) throw new EnvironmentError('PermissionDenied', `${origin.pattern} is allowed for the whole project, in Project settings › Sites (projects.sites.put)`);
+      const execution = state.executions.find((entry) => entry.hash === input.executionHash);
+      if (!execution) throw new EnvironmentError('ContentChanged', 'Refresh the environment and review current content before approving');
+      if (await executionHash({ kind: execution.kind, command: execution.content }) !== execution.hash) throw new EnvironmentError('ContentChanged', 'Execution preview does not match its content hash');
     }
     const result = await space.mutateLifecycleState(identity, input, { actorId: principalId, machineId: deviceId, kind: device.kind, lifecycleControl: true });
     if (result.status === 'error') throw new EnvironmentError(result.failure.code, result.failure.message, result.failure.context);

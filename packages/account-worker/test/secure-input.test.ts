@@ -44,7 +44,7 @@ async function asking(chrome: Partial<RuntimeProjectBrowserSettings['browsers'][
   const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 1, defaultPairingId: pairingId, browsers: [{ pairingId, generation: 1, name: 'Studio desktop', note: '', connected: true, approved: true, takeover: true, powers: [], powersSupported: true, secureInput: true, owner: null, yours: false, canApprove: false, unavailable: null, ...chrome }] };
   const recorded: Omit<SecureInputRecord, 'state'>[] = [];
   const held: RuntimeBrowserHolder[] = [];
-  const authority = createRuntimeBrowserAuthority({ storage, identity: { projectId: 'project', workspaceId: 'workspace' }, selectExecution: unused, siteApprover: async () => 'the user', approvedSites: async () => ({ sites: [{ pattern: 'github.com', level: 'full' }], source: { kind: 'repository', commit: null } }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused, secret: unused,
+  const authority = createRuntimeBrowserAuthority({ storage, identity: { projectId: 'project', workspaceId: 'workspace' }, selectExecution: unused, siteApprovers: async () => null, sitesInChrome: async (_owner, sites) => [...sites], approvedSites: async () => ({ sites: [{ pattern: 'github.com', level: 'full' }], source: { kind: 'repository', commit: null } }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused, secret: unused,
     env: {
       ACCOUNT_ID: 'account', ACCOUNT_URL: 'https://account.example', RELAY_NAME: 'relay',
       CREDENTIALS: { getByName: () => ({ secureInputRecord(record: Omit<SecureInputRecord, 'state'>) { recorded.push(record); } }) },
@@ -76,7 +76,7 @@ test('a request names the tab and its origin, is recorded for its question with 
 test('a tab elsewhere than the origin, a site the workspace has not approved, or an extension that cannot fill is refused before anything is recorded', async () => {
   const f = await asking();
   await expect(f.ask({ source: 'relay', targetId: 'sign-in', origin: 'https://github.com:8443' })).rejects.toThrow('Tab sign-in shows https://github.com, not https://github.com:8443');
-  await expect(f.ask({ source: 'relay', targetId: 'gitlab', origin: 'https://gitlab.com' })).rejects.toThrow('gitlab.com is not an approved site of this workspace');
+  await expect(f.ask({ source: 'relay', targetId: 'gitlab', origin: 'https://gitlab.com' })).rejects.toThrow('gitlab.com is not open to you on Chrome');
   await expect((await asking({ secureInput: false })).ask({ source: 'relay', targetId: 'sign-in', origin: 'https://github.com' })).rejects.toThrow('update the extension (5.14 or later)');
   await expect((await asking({ connected: false })).ask({ source: 'relay', targetId: 'sign-in', origin: 'https://github.com' })).rejects.toThrow('is offline');
   expect(f.recorded).toEqual([]);
@@ -126,7 +126,7 @@ async function autofilling() {
   /** What the cloud browser answers each fill (`answer` changes it). */
   let browserAnswer: RuntimeSecureFillResult = { filled: true };
   let actor: ActingPerson = { principalId: SYSTEM_ACTOR, via: null, deviceId: null, turnId: null, system: true };
-  const browser = createRuntimeBrowserAuthority({ storage, identity: { projectId, workspaceId }, selectExecution: unused, siteApprover: async () => 'the user', approvedSites: async () => ({ sites: [], source: { kind: 'repository', commit: null } }), groupName: async () => 'Sign-in', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused,
+  const browser = createRuntimeBrowserAuthority({ storage, identity: { projectId, workspaceId }, selectExecution: unused, siteApprovers: async () => null, sitesInChrome: async (_owner, sites) => [...sites], approvedSites: async () => ({ sites: [], source: { kind: 'repository', commit: null } }), groupName: async () => 'Sign-in', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused,
     secret: (input) => autofillSecret(env, { actor, projectId, workspaceId, name: input.name, origin: input.origin }),
     env: {
       ACCOUNT_ID: env.ACCOUNT_ID, ACCOUNT_URL: env.ACCOUNT_URL, RELAY_NAME: 'relay',

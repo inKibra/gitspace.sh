@@ -12,7 +12,8 @@ import { AccountBrowserRuntime } from '../src/browser-runtime.js';
 import { BROWSER_TAB_HELD, holdersChanged } from '../src/browser-takeover.js';
 import { BROWSER_EVERYTHING_MS, BROWSER_RUN_LIMIT_MS, type BrowserEverything, type BrowserPower, RuntimeAttachmentSchema, RuntimeBrowserArgumentsSchema, RuntimeBrowserAuthorizationSchema, RuntimeBrowserGrantSchema, RuntimeBrowserStatusSchema, signRuntimeBrowserAuthorityCertificate, type RuntimeBrowserAuthorityCertificateBody, type RuntimeBrowserHolder, type RuntimeBrowserStatus, type RuntimeToolDispatch, type RuntimeToolResult, type RuntimeAccountBrowserAuthorization, RuntimeAccountBrowserAuthorizationSchema } from '@gitspace/protocol-runtime';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
-import type { BrowserSiteLevel } from '@gitspace/protocol-environment';
+import { commonBrowserSites, type BrowserSiteLevel } from '@gitspace/protocol-environment';
+import { RuntimeAskSiteArgumentsSchema } from '@gitspace/protocol-runtime';
 import { BROWSER_EXTENSION_PROTOCOL, RuntimeAccountBrowserGroupRowSchema, RuntimeBrowserCaptureViewSchema, RuntimeBrowserCommentThreadSchema, RuntimeBrowserCommentThreadViewSchema, RuntimeBrowserConnectedTabSchema, RuntimeBrowserManagementSchema, RuntimeBrowserOverviewSchema, RuntimeBrowserPreviewSchema, RuntimeBrowserShareSchema, RuntimeBrowserToolArgumentsSchema, browserBase64, type RuntimeBrowserCommentThread, type RuntimeBrowserManagement, type RuntimeBrowserPreview, type RuntimeBrowserShare, type RuntimeProjectBrowserSettings } from '@gitspace/protocol-runtime';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import type { UserRelayDO } from '../src/index.js';
@@ -42,7 +43,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
   harnesses.push(harness);
   const root = await harness.root(BACKGROUND_CONTEXT);
   /** `revision`: the commit the approved sites were read at; `relayContent`: what the relay answers a step instead of `{ targetId }`. */
-  const state: { root: boolean; projectApproved: boolean; defaultMachineId: string | null; origins: string[]; levels: Record<string, BrowserSiteLevel>; source: BrowserSitesSource; relayContent: RuntimeToolResult['content'] | null; status: RuntimeBrowserStatus; unapproved: RuntimeProjectBrowserSettings['browsers']; personDefault: string | null; machineFailure?: string; powers: BrowserPower[]; powersSupported: boolean; everything: BrowserEverything | null } = { root: true, projectApproved: true, defaultMachineId: null, origins: ['example.com', 'other.test'], levels: {}, source: { kind: 'repository', commit: 'dd0a1575c2e9f4b3a8d6e1f0c7b2a9d4e5f6a7b8' }, relayContent: null, status: RuntimeBrowserStatusSchema.parse({ groups: [], records: [] }), unapproved: [], personDefault: null, powers: [], powersSupported: true, everything: null };
+  const state: { root: boolean; projectApproved: boolean; defaultMachineId: string | null; origins: string[]; levels: Record<string, BrowserSiteLevel>; source: BrowserSitesSource; relayContent: RuntimeToolResult['content'] | null; status: RuntimeBrowserStatus; unapproved: RuntimeProjectBrowserSettings['browsers']; personDefault: string | null; machineFailure?: string; powers: BrowserPower[]; powersSupported: boolean; everything: BrowserEverything | null; owner: string | null; ownSites: string[]; leads: string | null } = { root: true, projectApproved: true, defaultMachineId: null, origins: ['example.com', 'other.test'], levels: {}, source: { kind: 'repository', commit: 'dd0a1575c2e9f4b3a8d6e1f0c7b2a9d4e5f6a7b8' }, relayContent: null, status: RuntimeBrowserStatusSchema.parse({ groups: [], records: [] }), unapproved: [], personDefault: null, powers: [], powersSupported: true, everything: null, owner: null, ownSites: ['example.com'], leads: null };
   const dispatches: Array<RuntimeToolDispatch | RuntimeAccountBrowserAuthorization> = [];
   const pairing = { kind: 'account-relay' as const, accountId: 'account', pairingId: crypto.randomUUID(), generation: 1, approvalId: crypto.randomUUID() };
   const forgottenPairings = new Set<string>();
@@ -85,7 +86,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
     async browserRelayPlacement(projectId: string, pairingId?: string) { if (projectId !== identity.projectId || !state.projectApproved) throw new Error('Chrome is not approved for this project'); knownPairings.set(pairing.pairingId, { ...pairing }); const selected = knownPairings.get(pairingId ?? pairing.pairingId); if (!selected) throw new Error('Unknown Chrome'); return selected; },
     async browserRelayProjectSettings(projectId: string) { return { projectId, revision: 1, defaultPairingId: pairing.pairingId, personDefaultPairingId: state.personDefault, browsers: [...[...knownPairings.values()].filter(browser => !forgottenPairings.has(browser.pairingId)).map(({ pairingId, generation }) => ({ pairingId, generation, approved: state.projectApproved, connected: !offlinePairings.has(pairingId), name: 'Work Chrome', note: 'Production account', takeover: false, powers: [], powersSupported: false, secureInput: false, owner: { principalId: 'account', name: 'Brad' }, yours: false, canApprove: false, unavailable: null })), ...state.unapproved] }; },
     /** The approval's powers and Everything for this workspace on each approved Chrome (`browser-powers.ts`). */
-    async browserRelayPowers(projectId: string) { return state.projectApproved && projectId === identity.projectId ? [...knownPairings.values()].filter(browser => !forgottenPairings.has(browser.pairingId)).map(({ pairingId }) => ({ pairingId, name: 'Work Chrome', powers: state.powers, supported: state.powersSupported, everything: state.everything })) : []; },
+    async browserRelayPowers(projectId: string) { return state.projectApproved && projectId === identity.projectId ? [...knownPairings.values()].filter(browser => !forgottenPairings.has(browser.pairingId)).map(({ pairingId }) => ({ pairingId, name: 'Work Chrome', owner: state.owner, powers: state.powers, supported: state.powersSupported, everything: state.everything })) : []; },
     async browserRelayEverything(_projectId: string, _workspaceId: string, _pairingId: string, on: boolean) { state.everything = on ? { expiresAt: new Date(Date.now() + BROWSER_EVERYTHING_MS).toISOString() } : null; return state.everything; },
     async browserRelayExecute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult> {
       const placement = authorization.body.scope.placement;
@@ -148,7 +149,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
     const selected = candidates.find(item => machineId === null || item.machineId === machineId);
     if (!selected) throw new Error('No selected browser cache is ready');
     return selected;
-  }, siteApprover: async () => 'the user', approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), source: state.source }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services,
+  }, siteApprovers: async () => state.leads, sitesInChrome: async (owner, sites) => owner === null ? [...sites] : commonBrowserSites(sites, state.ownSites), approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), source: state.source }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services,
   async fromMachine(move) { moved.push(move); await drive.write(move.path, move.mediaType, machineFiles.get(move.machinePath) ?? new Uint8Array()); },
   skillCommit: async file => skills.get(file) ?? null,
   async secret(): Promise<never> { throw new Error('This fixture keeps no secrets'); },
@@ -164,20 +165,12 @@ test('project-approved Chrome creates its workspace group without a second human
   expect(next.groupId).toBe(card.groupId);
   expect(next.origins).toEqual(['example.com', 'other.test']);
 });
-test('groups are created without approving missing environment origins', async () => {
+test('a group made while a site was open does not open it once it is off the list', async () => {
   const f = await fixture();
   await f.authority.prepare(f.input);
   await f.authority.execute(f.input);
   f.state.origins = [];
-  await expect(f.authority.prepare({ ...f.input, attemptId: 'missing' })).rejects.toThrow('.gitspace/bundle.json');
-});
-test('a project whose saved Environment revision declares the sites tells the agent to ask for them there, not in the bundle', async () => {
-  const f = await fixture();
-  f.state.source = { kind: 'environment', n: 3 };
-  f.state.origins = [];
-  const refused = f.authority.prepare({ ...f.input, attemptId: 'revision' });
-  await expect(refused).rejects.toThrow('Project settings › Environment');
-  await expect(f.authority.prepare({ ...f.input, attemptId: 'revision-again' })).rejects.not.toThrow('.gitspace');
+  await expect(f.authority.prepare({ ...f.input, attemptId: 'missing' })).rejects.toThrow('Ask for it with ask_site');
 });
 test('yolo cannot prepare unapproved Chrome and project revocation invalidates an already prepared group', async () => {
   const f = await fixture(); f.state.projectApproved = false;
@@ -250,7 +243,7 @@ test('a site at interact is signed into the grant’s stepsOnly, a script naming
   expect(step && 'body' in step && step.body.command.type === 'execute' && [step.body.command.grant.body.stepsOnly, step.body.command.grant.body.read]).toEqual([['other.test'], undefined]);
   const script = (sites: string[], attemptId: string) => ({ ...f.input, args: RuntimeBrowserArgumentsSchema.parse({ action: 'run', source: 'relay', script: 'return 1;', sites }), requestId: attemptId, attemptId });
   await expect(f.authority.prepare(script(['other.test'], 'steps-only'))).rejects.toThrow('other.test allows single steps only, not scripts');
-  await expect(f.authority.prepare(script(['unknown.test'], 'unapproved'))).rejects.toThrow('unknown.test is not an approved site of this workspace');
+  await expect(f.authority.prepare(script(['unknown.test'], 'unapproved'))).rejects.toThrow('unknown.test is not a site open to you on this Chrome');
   expect(f.sessions).toEqual([]);
   // Set to interact after preparing: the script is refused before its authority is signed.
   f.state.levels = {};
@@ -459,7 +452,7 @@ test('debug and storage on your Chrome need their power, refused before signing 
   // A grant prepared before Everything ended is not dispatched.
   await f.authority.prepare(call({ action: 'navigate', source: 'relay', targetId: 'target', url: 'https://anywhere.test/' }, 'ended'));
   f.state.everything = null;
-  await expect(f.authority.execute(call({ action: 'navigate', source: 'relay', targetId: 'target', url: 'https://anywhere.test/' }, 'ended'))).rejects.toThrow('Browser origin is not approved');
+  await expect(f.authority.execute(call({ action: 'navigate', source: 'relay', targetId: 'target', url: 'https://anywhere.test/' }, 'ended'))).rejects.toThrow('anywhere.test is not open to you on this Chrome');
   // An extension before 5.11 cannot enforce powers: no power, no Everything in its grant.
   f.state.powers = ['debug']; f.state.everything = everything; f.state.powersSupported = false;
   await expect(f.authority.prepare(debug('old'))).rejects.toThrow('Update the GitSpace extension in this Chrome to 5.11 or later');
@@ -479,8 +472,29 @@ test('with no approved site the workspace still gets its Chrome group: an empty 
   expect(command?.type === 'execute' && [command.args, command.grant.body.origins]).toEqual([{ action: 'open', source: 'relay' }, []]);
   await f.authority.prepare({ ...f.input, args: RuntimeBrowserArgumentsSchema.parse({ action: 'tabs', source: 'relay' }), requestId: 'tabs', attemptId: 'tabs' });
   for (const args of [{ action: 'open', source: 'relay', url: 'https://example.com/' }, { action: 'navigate', source: 'relay', targetId: 'target', url: 'https://example.com/' }, { action: 'observe', source: 'relay', targetId: 'target' }, { action: 'run', source: 'relay', script: 'return 1;' }]) {
-    await expect(f.authority.prepare({ ...f.input, args: RuntimeBrowserArgumentsSchema.parse(args), requestId: args.action, attemptId: args.action })).rejects.toThrow('No site is approved for this workspace yet');
+    await expect(f.authority.prepare({ ...f.input, args: RuntimeBrowserArgumentsSchema.parse(args), requestId: args.action, attemptId: args.action })).rejects.toThrow('No site is open to you on this Chrome yet');
   }
+});
+test('a person’s own Chrome opens only what their list has too, every Chrome the workspace’s own services; ask_site says who can open the rest', async () => {
+  const f = await fixture();
+  f.services.push({ name: 'shop', url: 'https://shop--ovens.gitspace.example', port: 3000, machine: 'studio' });
+  f.state.owner = 'sam'; f.state.ownSites = ['example.com'];
+  const go = (url: string, attemptId: string) => f.authority.prepare({ ...f.input, args: RuntimeBrowserArgumentsSchema.parse({ action: 'open', source: 'relay', url }), requestId: attemptId, attemptId });
+  expect((await go('https://example.com/', 'both')).origins).toEqual(['example.com', 'shop--ovens.gitspace.example']);
+  await go('https://shop--ovens.gitspace.example/', 'own-service');
+  // The project allows other.test; Sam's list lacks it.
+  await expect(go('https://other.test/', 'project-only')).rejects.toThrow('other.test is not open to you on this Chrome. Ask for it with ask_site');
+  f.state.owner = null;
+  await go('https://other.test/', 'team-chrome');
+
+  const ask = (url: string, level: string) => f.authority.askSite({ conversationId: f.input.conversationId, callId: 'call', args: RuntimeAskSiteArgumentsSchema.parse({ url, level, reason: 'To check the order.' }) });
+  expect(await ask('https://other.test/orders', 'read')).toEqual({ host: 'other.test', level: 'read', reason: 'To check the order.', callId: 'call', browser: 'Work Chrome', owner: { principalId: 'account', name: 'Brad' } });
+  await expect(ask('https://example.com/', 'full')).rejects.toThrow('example.com is open to you already');
+  // Allowed for looking only: somebody who allows sites is asked, anybody else is told whom to ask.
+  f.state.levels = { 'example.com': 'read' };
+  expect(await ask('https://example.com/', 'interact')).toMatchObject({ host: 'example.com', level: 'interact' });
+  f.state.leads = 'Mina';
+  await expect(ask('https://example.com/', 'interact')).rejects.toThrow('This project allows agents only to look at example.com. Mina can change that');
 });
 test('the Browser tab sees the approved sites and their commit, the cloud browser and every confirmed Chrome, approved or not, with its group’s colour and who acts there while it is online; a subagent sees no Chrome', async () => {
   const f = await fixture(); f.attachments.splice(0);
@@ -832,14 +846,14 @@ test('Recent runs list each browser call where it ran and what it did, never wha
   await call('fill', { action: 'act', source: 'relay', targetId: 'target', ref: '4:3', operation: 'fill', value: 'Ada Lovelace' });
   await call('goto', { action: 'navigate', source: 'relay', targetId: 'target', url: 'https://example.com/forms/post?token=s3cret#step-2' });
   await call('script', { action: 'run', source: 'headless', script: 'await page.fill("#password", "hunter2"); return 1;' });
-  await expect(call('bank', { action: 'navigate', source: 'relay', targetId: 'target', url: 'https://bank.example/' })).rejects.toThrow('Browser origin is not approved');
+  await expect(call('bank', { action: 'navigate', source: 'relay', targetId: 'target', url: 'https://bank.example/' })).rejects.toThrow('bank.example is not open to you on this Chrome');
   f.state.projectApproved = false;
   await expect(call('unapproved', { action: 'tabs', source: 'relay' })).rejects.toThrow('Chrome is not approved for this project');
   const runs = (await overview()).runs;
   const work = { kind: 'chrome', name: 'Work Chrome' }, unnamed = { kind: 'chrome', name: null };
   expect(runs.map(({ where, tool, summary, outcome }) => ({ where, tool, summary, outcome }))).toEqual([
     { where: unnamed, tool: 'tabs', summary: 'Refused: Chrome is not approved for this project', outcome: 'refused' },
-    { where: unnamed, tool: 'navigate', summary: 'Refused: Browser origin is not approved', outcome: 'refused' },
+    { where: unnamed, tool: 'navigate', summary: 'Refused: bank.example is not open to you on this Chrome', outcome: 'refused' },
     { where: { kind: 'cloud' }, tool: 'run', summary: 'run', outcome: 'ok' },
     { where: work, tool: 'navigate', summary: 'goto example.com/forms/post', outcome: 'ok' },
     { where: work, tool: 'act', summary: 'act fill “Customer name”', outcome: 'ok' },

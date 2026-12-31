@@ -1115,15 +1115,31 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     const stored = BrowserEverythingSchema.safeParse(await this.ctx.storage.get(`${EVERYTHING}${pairingId}:${projectId}:${workspaceId}`));
     return stored.success && Date.parse(stored.data.expiresAt) > Date.now() ? stored.data : null;
   }
+  /** The projects a Chrome of person `owner` was approved for before people had a list of their own sites: what stood when
+   * this was first asked. */
+  async approvedBeforeLists(owner: string): Promise<string[]> {
+    const key = 'browser.relay.approved-before-lists', schema = z.array(z.strictObject({ owner: z.string(), projectId: z.string() }));
+    let kept = schema.optional().parse(await this.ctx.storage.get(key));
+    if (kept === undefined) {
+      const { pairings } = await this.registry(), prefix = 'browser.relay.project:';
+      kept = [...await this.ctx.storage.list({ prefix })].flatMap(([name, stored]) => ProjectSettings.parse(stored).approvals.flatMap(({ pairingId, generation }) => {
+        const person = pairings.find(pairing => pairing.pairingId === pairingId && pairing.generation === generation)?.ownerPrincipal ?? null;
+        return person === null ? [] : [{ owner: person, projectId: name.slice(prefix.length) }];
+      }));
+      await this.ctx.storage.put(key, kept);
+    }
+    return kept.filter(entry => entry.owner === owner).map(({ projectId }) => projectId);
+  }
   /** What a workspace's agents may do beyond its sites on each Chrome its project approved: the approval's powers,
-   * Everything while it lasts, whether the extension enforces them (online, its hello said `powers`), and its name. */
-  async powers(projectId: string, workspaceId: string): Promise<{ pairingId: string; name: string; powers: BrowserPower[]; supported: boolean; everything: BrowserEverything | null }[]> {
+   * Everything while it lasts, whether the extension enforces them (online, its hello said `powers`), its name and whose
+   * it is (null: the team's). */
+  async powers(projectId: string, workspaceId: string): Promise<{ pairingId: string; name: string; owner: string | null; powers: BrowserPower[]; supported: boolean; everything: BrowserEverything | null }[]> {
     const [preferences, registry] = await Promise.all([this.projectPreferences(projectId), this.registry()]);
     const confirmed = registry.pairings.filter(pairing => pairing.state === 'confirmed');
     const chromes = [];
     for (const pairing of confirmed) {
       const approval = preferences.approvals.find(item => item.pairingId === pairing.pairingId && item.generation === pairing.generation);
-      if (approval) chromes.push({ pairingId: pairing.pairingId, name: chromeName(pairing), powers: approval.powers, supported: this.connection(pairing.pairingId)?.powers === true, everything: await this.everythingOn(pairing.pairingId, projectId, workspaceId) });
+      if (approval) chromes.push({ pairingId: pairing.pairingId, name: chromeName(pairing), owner: pairing.ownerPrincipal, powers: approval.powers, supported: this.connection(pairing.pairingId)?.powers === true, everything: await this.everythingOn(pairing.pairingId, projectId, workspaceId) });
     }
     return chromes;
   }

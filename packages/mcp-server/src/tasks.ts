@@ -61,7 +61,6 @@ const SetupReadSchema = z.object({ result: z.object({ attachments: z.array(z.obj
 /** The part of a workspace's environment view that names what waits for a person's approval in Environment. */
 const EnvironmentReadSchema = z.object({ result: z.object({
   executions: z.array(z.object({ kind: z.string(), label: z.string(), phase: z.string().nullable(), fileName: z.string().nullable(), approval: z.string().nullable() })),
-  browserSites: z.array(z.object({ pattern: z.string(), state: z.string() })),
 }) });
 /** The part of the caller's Needs you that names approved scripts' prompts waiting for their answer. */
 const NeedsYouReadSchema = z.object({ result: z.object({
@@ -207,8 +206,8 @@ export function createGitSpaceTasks(options: { key: string; capabilities: readon
     return page.href;
   }
   /** What waits in the workspace's Environment panel for a person, outside any question: a machine's setup phase whose
-   * scripts need approval (`waiting-for-approval`), and committed browser sites no approval covers. Each read needs its
-   * own grant; one this caller's grant refuses, or that fails, names no wait. */
+   * scripts need approval (`waiting-for-approval`). Each read needs its own grant; one this caller's grant refuses, or
+   * that fails, names no wait. */
   async function environmentWaits(handle: Handle, signal: AbortSignal): Promise<Array<{ key: string; message: string }>> {
     const [snapshot, environment] = await Promise.all([
       options.execute('runtime.snapshot', { projectId: handle.projectId, workspaceId: handle.workspaceId }, signal).then(value => SetupReadSchema.safeParse(value).data, () => undefined),
@@ -220,8 +219,6 @@ export function createGitSpaceTasks(options: { key: string; capabilities: readon
       const names = unapproved.filter(execution => phase === 'checks' ? execution.kind === 'check' : execution.phase === phase).map(execution => execution.fileName ?? execution.label);
       return { key: `setup:${phase}`, message: `Approve ${names.length > 0 ? names.join(', ') : 'its scripts'} to run ${phase === 'checks' ? 'the environment checks' : phase}` };
     });
-    const sites = environment?.result.browserSites.flatMap(site => site.state === 'needs-approval' ? [site.pattern] : []) ?? [];
-    if (sites.length > 0) waits.push({ key: 'browser-sites', message: `Approve ${sites.join(', ')} in Environment` });
     return waits;
   }
   /** The prompts of approved script runs in this workspace waiting for this caller's answer (their Needs-you rows), each

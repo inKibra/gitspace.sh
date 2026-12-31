@@ -14,7 +14,7 @@ const PAGES_BACK = 5;
 function holds(row: TranscriptRow, question: RuntimeQuestion): boolean {
   if (question.id.startsWith(`block-ask:${row.id}:`)) return true;
   if (row.item.type === 'ask') return row.item.questionId === question.id;
-  const call = question.takeover ?? question.lifecycle ?? question.secureInput ?? question.mcpElicitation;
+  const call = question.takeover ?? question.site ?? question.lifecycle ?? question.secureInput ?? question.mcpElicitation;
   return row.item.type === 'tool-call' && call !== undefined && row.item.toolCallId === call.callId;
 }
 

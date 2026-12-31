@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { useResultQuery } from 'result-rpc/react';
 import { filesLeftOnMachines, filesLeftText, LIFECYCLE_APPROVAL_CHOICES, RuntimeIdentitySchema, RuntimeMachineIdSchema, type RuntimeLifecycleApprovalAnswer, type RuntimeSyncRequestInput, type RuntimeSyncRequestResult } from '@gitspace/protocol-runtime';
-import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema, EnvironmentBundleSchema, PROFILE_EXECUTION_PREFIX, executionHash, isLifecycleRunActive, latestExecutionRun, lifecycleExecutionOutcome, lifecyclePhaseRetired, parseServiceIngressContent, projectEnvironmentState, type BrowserSiteLevel, type LifecycleRunPhase } from '@gitspace/protocol-environment';
+import { accountLiveKey } from '@gitspace/protocol/live-notice';
+import { EnvironmentBundleSchema, PROFILE_EXECUTION_PREFIX, executionHash, isLifecycleRunActive, latestExecutionRun, lifecycleExecutionOutcome, lifecyclePhaseRetired, parseServiceIngressContent, projectEnvironmentState, type LifecycleRunPhase } from '@gitspace/protocol-environment';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@gitspace/ui';
+import { useLiveChanges } from '../live-notices.js';
 import { rpcClient } from '../rpc-client.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
-import { navigateProductUrl, settingsOfProjectUrl } from '../routes.js';
-import { useAccountMachines, useEnvironmentSynchronization, useViewer } from '../SynchronizationProvider.js';
+import { navigateProductUrl, projectSettingsUrl, settingsOfProjectUrl } from '../routes.js';
+import { useAccountMachines, useEnvironmentSynchronization, useEventRefresh, useViewer } from '../SynchronizationProvider.js';
 import { useToasts } from '../toasts.js';
 import { useRetainedQueryValue, useRetainedRead } from '../useRetainedRead.js';
 import { useWorkspaceRunMachine } from '../useWorkspaceRunMachine.js';
@@ -16,7 +18,7 @@ import { useMachineRefusals } from '../machine-refusals.js';
 import type { RuntimeInspectorContext } from '../RuntimeWorkspace.js';
 import { EnvironmentView } from './EnvironmentView.js';
 import { LifecycleLogDialog } from './LifecycleLogDialog.js';
-import { BROWSER_SITE_LEVEL_LABEL, OPTIONAL_STEPS, SETUP_STEPS, STEP_LABEL } from './lifecycle.js';
+import { OPTIONAL_STEPS, SETUP_STEPS, STEP_LABEL } from './lifecycle.js';
 import { ServiceTokens } from './ServiceTokens.js';
 import type { EnvironmentMachine, EnvironmentScript, EnvironmentViewModel, EnvironmentViewProps, ScriptRun } from './types.js';
 import { PayerLine } from '../PayerLine.js';
@@ -39,7 +41,9 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
   // Keyed by the request: generation or machine changes do not change what environment.get returns.
   const retained = useRetainedRead(query, spaceId);
   const synchronized = useEnvironmentSynchronization(spaceId);
-  const read = { ...retained, value: retained.value && synchronized.value ? { ...retained.value, ...projectEnvironmentState(synchronized.value, retained.value.browserOriginsRevision, retained.value.lifecycleRetired) } : retained.value };
+  // Only the server knows which sites the project allows, so they are as read; a change of its list has them read again.
+  const read = { ...retained, value: retained.value && synchronized.value ? { ...retained.value, ...projectEnvironmentState(synchronized.value, retained.value.browserOriginsRevision, retained.value.lifecycleRetired), browserSites: retained.value.browserSites } : retained.value };
+  useEventRefresh(useLiveChanges(accountLiveKey('browsers')), () => query.refetch());
   const directory = useRetainedQueryValue(machinesQuery, 'machines');
   const runtime = useResultQuery(rpcClient.runtime.snapshot, identity, { enabled: !runtimeContext });
   const savedRuntime = useRetainedQueryValue(runtime, spaceId);
@@ -50,8 +54,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [readingEvidence, setReadingEvidence] = useState(false);
-  /** `level` is the level a browser site is approved at, chosen in the dialog; scripts have none. */
-  const [evidence, setEvidence] = useState<{ title: string; output: string; approvalHash?: string; level?: BrowserSiteLevel } | null>(null);
+  const [evidence, setEvidence] = useState<{ title: string; output: string; approvalHash?: string } | null>(null);
   const [logSelection, setLogSelection] = useState<{ runId: string; script: { id: string; label: string } } | null>(null);
   const [unsent, setUnsent] = useState<{ machine: string; result: Extract<RuntimeSyncRequestResult, { method: 'diff' }> } | null>(null);
   const lfsTransition = useLfsTransition();
@@ -68,7 +71,6 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
   if (!read.value) return read.error ? <div className="flex flex-col gap-2 p-4"><p role="alert" className="text-caption text-destructive">{rpcErrorMessage(read.error, 'environment.get')}</p><Button variant="ghost" size="compact" onClick={() => void query.refetch()}>Retry environment</Button></div> : <p className="p-4 text-caption text-muted-foreground" role="status">Loading environment…</p>;
   const remote = read.value;
   const bundle = EnvironmentBundleSchema.parse(JSON.parse(remote.bundleJson));
-  const committedSites = remote.browserSites.flatMap(site => site.state === 'uncommitted' ? [] : [site]);
   const attached = workspaceMachines(snapshot);
   const mutate = (operation: () => Promise<unknown>): void => {
     if (busy) return;
@@ -84,11 +86,6 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
     if (readingEvidence) return;
     setReadingEvidence(true); setActionError(null);
     void (async () => {
-      const site = committedSites.find(entry => entry.hash === targetId);
-      if (site) {
-        setEvidence({ title: `Browser origin: ${site.pattern}`, output: `Allow logged-in Chrome access to ${site.pattern}.\nOnly tabs in this workspace's browser group are accessible.\nRead: agents may open, observe and screenshot this site, never click, type or run scripts on it.\nInteract: agents also click and type, one step at a time; scripts are refused (for a bank or a production admin).\nFull: agents may also run Playwright scripts on this site.`, ...(approve ? { approvalHash: site.hash, level: 'full' } : {}) });
-        return;
-      }
       const execution = remote.executions.find(item => item.id === targetId);
       if (!execution) throw new Error('This script is no longer present. Refresh the environment.');
       if (await executionHash({ kind: execution.kind, command: execution.content }) !== execution.hash) throw new Error('Script content changed. Refresh and review the new content before approval.');
@@ -99,9 +96,8 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
   const approveEvidence = (scope: Exclude<RuntimeLifecycleApprovalAnswer, 'not-now'>): void => {
     const executionHash = evidence?.approvalHash;
     if (!executionHash) return;
-    const level = evidence.level;
     mutate(async () => {
-      const result = await rpcClient.environment.approve({ spaceId, scope, executionHash, ...(level ? { level } : {}) });
+      const result = await rpcClient.environment.approve({ spaceId, scope, executionHash });
       if (result.status === 'error') throw result.error;
       setEvidence(null);
     });
@@ -145,7 +141,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
     // A retired workspace shows only the steps its project's machine profiles supply.
     steps: [...SETUP_STEPS, ...OPTIONAL_STEPS.filter(phase => remote.executions.some(item => item.phase === phase))].filter(phase => !lifecyclePhaseRetired(phase, remote.lifecycleRetired))
       .map((phase: LifecycleRunPhase) => ({ phase, label: STEP_LABEL[phase], scripts: remote.executions.filter(item => phase === 'checks' ? item.kind === 'check' : item.kind === 'script' && item.phase === phase).map(script) })),
-    browserSites: remote.browserSites,
+    browserSites: remote.browserSites.flatMap(site => site.state === 'approved' ? [{ pattern: site.pattern, level: site.level, hash: site.hash, exception: remote.lifecycle.approvals.some(entry => entry.scope === 'workspace' && entry.executionHash === site.hash) }] : []),
     signedCallers: remote.executions.filter(item => item.kind === 'ingress').map(item => ({ id: item.id, label: item.label, source: item.command, approved: item.approval !== null })),
     conflicts: workspaceStatus(snapshot).cloud.conflicts,
     secrets: remote.effective.secrets.map(name => ({ name, source: remote.secretMetadata.find(secret => secret.name === name)?.source ?? 'project', granted: remote.configuredSecrets.includes(name) })),
@@ -203,18 +199,13 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
       })}
       onApprove={targetId => openExecution(targetId, true)}
       onRevoke={targetId => {
-        const hash = committedSites.find(site => site.hash === targetId)?.hash ?? remote.executions.find(item => item.id === targetId)?.hash;
+        const hash = remote.executions.find(item => item.id === targetId)?.hash;
         const approval = remote.lifecycle.approvals.find(entry => entry.executionHash === hash && entry.scope === 'project')
           ?? remote.lifecycle.approvals.find(entry => entry.executionHash === hash && entry.scope === 'workspace');
         if (approval) mutate(async () => { const result = await rpcClient.environment.revokeApproval({ spaceId, scope: approval.scope, executionHash: approval.executionHash }); if (result.status === 'error') throw result.error; });
       }}
-      onBrowserLevel={(hash, level) => mutate(async () => {
-        // Every approval of the site takes the level: an origin is at the most restrictive level any approval says.
-        for (const approval of remote.lifecycle.approvals.filter(entry => entry.executionHash === hash)) {
-          const result = await rpcClient.environment.approve({ spaceId, scope: approval.scope, executionHash: hash, level });
-          if (result.status === 'error') throw result.error;
-        }
-      })}
+      onRevokeSite={executionHash => mutate(async () => { const result = await rpcClient.environment.revokeApproval({ spaceId, scope: 'workspace', executionHash }); if (result.status === 'error') throw result.error; })}
+      onOpenSites={() => navigateProductUrl(projectSettingsUrl(projectId, 'sites'))}
       onOpenScript={scriptId => openExecution(scriptId, false)}
       onOpenLog={(runId, target) => {
         const run = remote.lifecycle.runs.find(item => item.id === runId);
@@ -260,9 +251,6 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
       <DialogContent size="lg"><DialogHeader><DialogTitle>{evidence?.approvalHash ? `Review ${evidence.title}` : evidence?.title}</DialogTitle><DialogDescription>{evidence?.approvalHash ? `Approves only this exact content. Changed content needs a new approval. Approving does not run anything.${workspace ? ' Approved for the project, it covers every workspace with the same content.' : ''}` : 'Script content as the machine runs it.'}</DialogDescription></DialogHeader>
         {evidence?.approvalHash ? <code className="break-all font-mono text-caption text-muted-foreground">{evidence.approvalHash}</code> : null}
         <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap break-words font-mono text-caption">{evidence?.output || 'No content.'}</pre>
-        {evidence?.approvalHash && evidence.level ? <select aria-label="Site level" className="min-h-10 rounded-md bg-surface-3 px-3 text-caption" value={evidence.level} disabled={busy} onChange={event => setEvidence({ ...evidence, level: BrowserSiteLevelSchema.parse(event.target.value) })}>
-          {BROWSER_SITE_LEVELS.map(level => <option key={level} value={level}>{BROWSER_SITE_LEVEL_LABEL[level]}</option>)}
-        </select> : null}
         {actionError ? <p role="alert" className="text-caption text-destructive">{actionError}</p> : null}
         <DialogFooter><Button variant="secondary" onClick={() => setEvidence(null)}>Close</Button>{evidence?.approvalHash ? <>
           {workspace ? <Button variant="secondary" disabled={busy} onClick={() => approveEvidence('workspace')}>{LIFECYCLE_APPROVAL_CHOICES.workspace}</Button> : null}

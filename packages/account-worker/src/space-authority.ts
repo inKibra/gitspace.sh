@@ -25,8 +25,9 @@ import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifa
 import { settleProjectAnswers, type DeliveredAnswer } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
 import { retireWorkspaceMailbox } from './account-mail-rpc.js';
-import { attachmentOutOfStep, questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type RuntimeTurnStarter, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
-import { approvedBrowserSites, browserOriginHash, browserOriginMatches, SCRIPTS_UNAPPROVED } from '@gitspace/protocol-environment';
+import { attachmentOutOfStep, questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type RuntimeSiteQuestion, type RuntimeTurnStarter, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
+import { workspaceBrowserSites, browserOriginHash, browserOriginMatches, SCRIPTS_UNAPPROVED, type BrowserSiteLevel } from '@gitspace/protocol-environment';
+import { chromeSites } from './chrome-sites.js';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { lastWords, signInCommand } from './sign-ins.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
@@ -369,6 +370,16 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     this.ctx.waitUntil(this.getRuntime(identity).then(runtime => runtime.proposalDecided(input)).catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'proposal_decision_untold', workspaceId: identity.workspaceId, card: input.card, message: error instanceof Error ? error.message : String(error) }));
     }));
+  }
+
+  /** The site an agent of this workspace asks for in question `questionId`; null once it is answered. */
+  async runtimeSiteQuestion(raw: unknown, questionId: string): Promise<RuntimeSiteQuestion | null> {
+    return (await this.getRuntime(RuntimeIdentitySchema.parse(raw))).siteQuestion(questionId);
+  }
+  /** `starter` answered it, or decided the site it waited for: the question closes with `choice` and its conversation
+   * hears `text`. One that is closed already stays as it is. */
+  async runtimeSiteAnswered(raw: unknown, input: { questionId: string; choice: string; text: string; starter: RuntimeTurnStarter }): Promise<void> {
+    await (await this.getRuntime(RuntimeIdentitySchema.parse(raw))).siteAnswered(input);
   }
 
   /** A workspace's report of a turn this workspace started there: the project base workspace, or a stack's head. Only
@@ -966,7 +977,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     let result: RuntimeSecureFillResult;
     try {
       const host = new URL(record.request.origin).hostname;
-      const approved = record.request.source === 'cloud' || approvedBrowserSites((await this.refreshBrowserOrigins(identity)).state).some(site => browserOriginMatches(site.pattern, host));
+      const { source, pairingId } = record.request;
+      const approved = source === 'cloud' || pairingId !== null && (await this.sitesInChrome(identity, pairingId)).some(site => browserOriginMatches(site.pattern, host));
       result = approved ? await secureFillTab({ storage: this.ctx.storage, env: this.env, identity, conversationId: record.conversationId, use: await workspaceBrowserUse(this.env, this.ctx.storage, identity.workspaceId, record.conversationId), request: record.request, value })
         : { refused: `${host} is no longer an approved site of this workspace` };
     } catch (error) {
@@ -974,6 +986,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     }
     await runtime.secureInputSettled(record.questionId, record.id, 'filled' in result ? { outcome: 'provided' } : { outcome: 'declined', reason: `GitSpace did not fill it: ${result.refused}`.slice(0, 500) }, by);
     return result;
+  }
+  /** What the workspace's agents may open in Chrome `pairingId` now. */
+  private async sitesInChrome(identity: RuntimeIdentity, pairingId: string): Promise<{ pattern: string; level: BrowserSiteLevel }[]> {
+    const [{ sites }, chromes] = await Promise.all([this.refreshBrowserOrigins(identity), this.env.RELAY.getByName(this.env.RELAY_NAME).browserRelayPowers(identity.projectId, identity.workspaceId)]);
+    const chrome = chromes.find(entry => entry.pairingId === pairingId);
+    return chrome ? chromeSites(this.env, identity.projectId, chrome.owner, sites) : [];
   }
 
   /** Everything (`browser-powers.ts`) began or ended for this workspace on one of its Chromes: tabs showing the
@@ -1394,8 +1412,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return state;
   }
   /** Re-derives the workspace's browser origins: the project's current saved Environment revision's, else (a project
-   * with none) those its committed HEAD's `.gitspace/bundle.json` declares. A proposal declares none. */
-  async refreshBrowserOrigins(raw: unknown): Promise<{ state: LifecycleState; source: BrowserSitesSource }> {
+   * with none) those its committed HEAD's `.gitspace/bundle.json` declares. A proposal declares none. What is declared
+   * and new to the project goes to its list (`ProjectSites.adopt`); `sites` is what the workspace may open. */
+  async refreshBrowserOrigins(raw: unknown): Promise<{ state: LifecycleState; source: BrowserSitesSource; sites: { pattern: string; level: BrowserSiteLevel }[] }> {
     const { identity, project } = await this.environmentReady(raw);
     const shared = await project.environmentShared();
     const current = await acrossRelease(() => project.currentEnvironment());
@@ -1405,7 +1424,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       else read = await this.committedBrowserOrigins(identity, await project.getProject());
       const result = this.environment.setBrowserOrigins(identity.projectId, identity.workspaceId, read.origins, shared);
       if (result.shared) await project.applyEnvironmentShared(result.shared);
-      return { state: result.state, source: read.source };
+      const listed = await acrossRelease(() => project.adoptSites(read.origins));
+      return { state: result.state, source: read.source, sites: workspaceBrowserSites(result.state, listed.filter(site => !site.proposed)) };
     } catch (error) {
       // Unavailable is not an observed removal: retain membership and approvals.
       this.environment.markBrowserOriginsUnavailable(identity.projectId, identity.workspaceId, shared);

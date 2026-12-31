@@ -40,6 +40,7 @@ import { activeAccount, accountAccessResponse, accountStatus } from './account-a
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
 import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceGoalHeadSchema, WorkspacePlanStepSchema, WorkspaceRelationsSchema, WorkspaceReportSchema, WorkspaceWaitingSchema, archiveRestack, disbandStack, emptyRelations, emptyWaiting, emptyWorkspaceStatus, leaveStack, leaveStackRefusal, normalizeRelations, openStackMembers, resolveWorkspaceRelations, stackBelow, type PhaseCarrier, type RestackItem, type StackMove, type StackRestack, type WorkspaceFailure, type GitLfsKept, type GitLfsSnapshot, type GitLfsObject, type GitLfsConfirmedObject, type WorkspaceGoalHead, type WorkspacePhase, type WorkspacePlanStep, type WorkspaceRelations, type WorkspaceRelationsInput, type WorkspaceReport, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 import { GitLfsRetention, type RetainedLfsSnapshot } from './git-lfs-retention.js';
+import { ProjectSites, type SiteAsk, type SiteDecision, type StoredSite } from './project-sites.js';
 import { closeShellsOnLeave } from './secret-shell.js';
 import { notifyMachines } from './machine-notices.js';
 import { repositoriesVisibility } from './service-shares.js';
@@ -622,6 +623,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS environment_values(name TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS workspace_statuses(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,summary TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS workspace_statuses_project ON workspace_statuses(project_id);
+        CREATE TABLE IF NOT EXISTS project_site_lists(project_id TEXT PRIMARY KEY,sites_json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS automation_summaries(project_id TEXT PRIMARY KEY,total INTEGER NOT NULL,on_count INTEGER NOT NULL,proposed INTEGER NOT NULL,working INTEGER NOT NULL,queued INTEGER NOT NULL,failed_today INTEGER NOT NULL,failed_day INTEGER NOT NULL,runs_json TEXT NOT NULL);
         -- Who is in each project, and as which project role. Owners have no rows: they are Lead in every project. A
         -- project with no rows is seen by Owners alone. follows_github: GitHub gave the role and changes it (added later).
@@ -742,6 +744,15 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       const roleId = roles === null ? DEFAULT_PROJECT_ROLES.lead.id : roles.get(row.project_id);
       return roleId === undefined ? [] : [{ id: row.project_id, name: row.name, roleId, allowed: [...this.projectRole(roleId).allowed] }];
     });
+  }
+
+  /** Project `projectId`'s sites as it has them now (`project-sites.ts`). */
+  putSiteList(projectId: string, sites: readonly StoredSite[]): void {
+    this.ctx.storage.sql.exec('INSERT INTO project_site_lists(project_id,sites_json) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET sites_json=excluded.sites_json', projectId, JSON.stringify(sites));
+  }
+  /** Every project's sites, by project; one that hasn't taken over its Environment's yet is not there. */
+  siteLists(): Partial<Record<string, StoredSite[]>> {
+    return Object.fromEntries(this.ctx.storage.sql.exec<{ project_id: string; sites_json: string }>('SELECT project_id,sites_json FROM project_site_lists').toArray().map((row): [string, StoredSite[]] => [row.project_id, JSON.parse(row.sites_json)]));
   }
 
   /** Why `viewer` may not reach `projectId` for a call whose policy's `team` action (`ProcedurePolicy.team`) is
@@ -2195,6 +2206,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM left_handles WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM left_projects WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM project_repository_numbers WHERE project_id=?', projectId);
+    this.ctx.storage.sql.exec('DELETE FROM project_site_lists WHERE project_id=?', projectId);
     const removed = this.ctx.storage.sql.exec(
       'DELETE FROM user_projects WHERE project_id=? RETURNING project_id',
       projectId,
@@ -2284,6 +2296,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
   private readonly changes: LiveChanges;
   private readonly directory: DirectoryPublisher;
   private readonly lfs: GitLfsRetention;
+  private readonly siteList: ProjectSites;
   protected override movePolicy(): MovePolicy {
     return { addresses: { hosted_routes: ['hostname'], hosted_pointers: ['hostname', 'pointer_json'], hosted_ingress: ['hostname'] } };
   }
@@ -2293,6 +2306,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     this.changes = new LiveChanges(ctx.storage, notify);
     this.directory = new DirectoryPublisher(ctx, env);
     this.lfs = new GitLfsRetention(ctx.storage);
+    this.siteList = new ProjectSites(ctx.storage, () => { this.changes.mark('browsers'); this.changes.mark('needs-you'); this.changes.wake(); });
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS environment_shared(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL)');
       // One-time: service URLs changed form, and routes from before carried no local service source.
@@ -3027,6 +3041,39 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
   setEnvironmentValue(name: string, value: string | null): Record<string, string> {
     LifecycleMutationSchema.parse({ op: 'value', scope: 'project', name, value });
     return this.applyEnvironmentShared({ values: { [name]: value }, approvals: [], revoked: [] }).values;
+  }
+
+  /** The sites this project's agents may open in a Chrome (`project-sites.ts`), and whether it has taken over what its
+   * Environment declared. */
+  sites(): { sites: StoredSite[]; adopted: boolean } {
+    return { sites: this.siteList.list(), adopted: this.siteList.adopted() };
+  }
+  async adoptSites(declared: LifecycleState['browserOrigins']): Promise<StoredSite[]> {
+    const first = !this.siteList.adopted(), before = this.siteList.list().length;
+    const sites = this.siteList.adopt(declared, this.environmentShared().approvals);
+    if (first || sites.length !== before) await this.listSites();
+    return sites;
+  }
+  async putSite(site: Parameters<ProjectSites['put']>[0]): Promise<SiteAsk[]> {
+    this.requireProject();
+    const asks = this.siteList.put(site);
+    await this.listSites();
+    return asks;
+  }
+  async decideSite(pattern: string, allow: boolean, by: string): Promise<SiteDecision | null> {
+    const decided = this.siteList.decide(pattern, allow, by);
+    await this.listSites();
+    return decided;
+  }
+  async removeSite(pattern: string, by: string): Promise<SiteAsk[]> {
+    const asks = this.siteList.remove(pattern, by);
+    await this.listSites();
+    return asks;
+  }
+  /** The account's index keeps every project's list, for what reads them all: a person's own sites and Needs you. */
+  private async listSites(): Promise<void> {
+    const { id } = this.requireProject();
+    await acrossRelease(() => accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).putSiteList(id, this.siteList.list()));
   }
 
   /** One-time move of a workspace's environment into its workspace object: the rows this project still holds. */

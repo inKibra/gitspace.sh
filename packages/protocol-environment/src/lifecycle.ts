@@ -138,6 +138,12 @@ export function approvedBrowserSites(state: LifecycleState): { pattern: string; 
 export function approvedBrowserOrigins(state: LifecycleState): string[] {
   return approvedBrowserSites(state).map((site) => site.pattern);
 }
+/** The sites a workspace's agents may open in a Chrome: those its project allows (`allowed`), and those approved for this
+ * workspace alone while sites were still approved one workspace at a time. */
+export function workspaceBrowserSites(state: LifecycleState, allowed: readonly { pattern: string; level: BrowserSiteLevel }[]): { pattern: string; level: BrowserSiteLevel }[] {
+  const own = approvedBrowserSites({ ...state, approvals: state.approvals.filter((entry) => entry.scope === 'workspace') });
+  return [...allowed.map(({ pattern, level }) => ({ pattern, level })), ...own.filter(({ pattern }) => !allowed.some((site) => site.pattern === pattern))];
+}
 export function isLifecycleRunActive(run: Pick<LifecycleRun, 'status'>): boolean {
   return run.status === 'accepted' || run.status === 'running' || run.status === 'cancelling';
 }
@@ -250,13 +256,6 @@ export async function deriveLifecycleExecutions(input: {
   }];
   return [...checks, ...scripts.flat(), ...declared];
 }
-/** A browser site of the workspace. With no saved Environment revision approval reads the committed HEAD, so a site
- * only the working copy declares is `uncommitted`: it cannot be approved until it is committed. A project with a saved
- * revision declares its sites there only, and has no `uncommitted` site. */
-export type BrowserSiteView =
-  | { pattern: string; state: 'approved'; hash: string; level: BrowserSiteLevel }
-  | { pattern: string; state: 'needs-approval'; hash: string }
-  | { pattern: string; state: 'uncommitted' };
 /** The workspace's lifecycle executions with whether each is interactive and the widest scope approving it. */
 export function environmentExecutionViews(lifecycle: LifecycleState) {
   return lifecycle.executions.map((execution) => ({
@@ -273,19 +272,11 @@ export function projectEnvironmentState(lifecycle: LifecycleState, browserOrigin
   const bundle = lifecycle.bundleJson === null ? loadEnvironmentBundle({ version: 1, profiles: { base: {} } }) : parseEnvironmentBundleJson(lifecycle.bundleJson);
   const selectedProfile = lifecycle.selectedProfile ?? bundle.defaultProfile;
   const effective = resolveEnvironmentProfile(bundle, selectedProfile);
-  const workingCopy = browserOriginsRevision === null ? bundle.browser.origins : [];
   return {
     projectId: lifecycle.projectId, spaceId: lifecycle.spaceId, bundleJson: lifecycle.bundleJson ?? JSON.stringify(bundle), selectedProfile, effective,
     values: { ...lifecycle.values, effective: effectiveEnvironmentValues(bundle, effective, lifecycle.values) },
     executions: environmentExecutionViews(lifecycle),
     browserOriginsRevision, lifecycleRetired,
-    browserSites: [
-      ...lifecycle.browserOrigins.map(({ pattern, hash }): BrowserSiteView => {
-        const level = browserOriginLevel(lifecycle, hash);
-        return level ? { pattern, state: 'approved', hash, level } : { pattern, state: 'needs-approval', hash };
-      }),
-      ...workingCopy.filter((pattern) => !lifecycle.browserOrigins.some((entry) => entry.pattern === pattern)).map((pattern): BrowserSiteView => ({ pattern, state: 'uncommitted' })),
-    ],
     runs: lifecycle.runs, lifecycle,
   };
 }

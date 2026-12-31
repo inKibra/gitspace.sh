@@ -7,7 +7,7 @@ import { Button } from '@gitspace/ui';
 import { useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
 import { InboxSourcesContext, useNeedsYouRead, useRefreshNeedsYou } from '../inbox/data.js';
-import { inspectionUrl, navigateProductUrl, settingsForUrl, SETTINGS_DO_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PAGE_LABELS } from '../routes.js';
+import { inspectionUrl, navigateProductUrl, ownSitesUrl, PROJECT_SETTINGS_PAGE_LABELS, projectSettingsUrl, settingsForUrl, SETTINGS_DO_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PAGE_LABELS, SETTINGS_PART_PARAM } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import { SettingsCanvas, Term, useAddressParam, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { valueOf } from './page-parts.js';
@@ -44,10 +44,18 @@ export function useNeedsChange(pages: readonly NeedPage[], read: () => void): vo
 /** Whether a row is about `project`: one about no project in particular is about each. */
 export const needIn = ({ projectIds }: SettingsNeed, project: string | null): boolean => project === null || projectIds === null || projectIds.includes(project);
 
+/** The page a row is fixed on: a project's own Sites, the part of Your browsers its button means, or a page of Settings. */
+function needPageUrl({ page, projectIds }: SettingsNeed, does: string): URL {
+  if (page === 'project-sites') return projectIds?.[0] === undefined ? settingsForUrl('needs', null) : projectSettingsUrl(projectIds[0], 'sites');
+  if (page !== 'my-browsers') return settingsForUrl(page, null);
+  const url = ownSitesUrl();
+  if (does !== 'sites') url.searchParams.delete(SETTINGS_PART_PARAM);
+  return url;
+}
 /** The address a row's button opens. `read` opens the row's item and nothing more; `workspace` the row's workspace. */
 export function needUrl(need: SettingsNeed, does: string): URL {
   if (does === 'workspace' && need.workspace !== null) return inspectionUrl(need.workspace.projectId, need.workspace.workspaceId);
-  const url = settingsForUrl(need.page, null);
+  const url = needPageUrl(need, does);
   if (need.item === null) url.searchParams.delete(SETTINGS_ITEM_PARAM);
   else url.searchParams.set(SETTINGS_ITEM_PARAM, need.item);
   if (does === 'read') url.searchParams.delete(SETTINGS_DO_PARAM);
@@ -72,7 +80,7 @@ export function useNeedAction(act: (does: string, item: string | null) => boolea
 /** Where a row belongs: its projects and, away from its own page, that page. */
 export function needWhere({ projectIds, page }: SettingsNeed, projects: Projects, full: boolean): string {
   const names = (projectIds ?? []).map((id) => projects.find((project) => project.id === id)?.name ?? 'Another project');
-  const label = SETTINGS_PAGE_LABELS[page];
+  const label = page === 'project-sites' ? `Project settings › ${PROJECT_SETTINGS_PAGE_LABELS.sites}` : SETTINGS_PAGE_LABELS[page];
   // A page the team and a person both have says whose it is.
   const named = Object.values(SETTINGS_PAGE_LABELS).filter((other) => other === label).length > 1 ? `${page.startsWith('my-') ? 'Your' : 'Team'} ${label.toLowerCase()}` : label;
   return [names.length > 2 ? `${names.length} projects` : names.join(' and '), full ? named : ''].filter(Boolean).join(' · ');

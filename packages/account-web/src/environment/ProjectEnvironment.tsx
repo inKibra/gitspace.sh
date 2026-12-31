@@ -1,10 +1,11 @@
 // Project settings › Environment (docs/ENVIRONMENT-DESIGN.md): the project's environment as numbered revisions, each a
-// whole snapshot of the Instructions ("How to work on this project"), the browser origins it declares, the command
-// environment and its Signed callers. A viewer whose role has Project settings (a Lead), and the team's Owners and
-// Admins in every project, members of it or not, save a revision, roll back to an earlier one, and approve or decline
-// proposals; any other member of the project proposes. Roll back saves a new revision with the old snapshot, so history
-// is never rewritten. Workspace setup, today's lifecycle view of the project's base space, stays beneath while
-// workspaces still read their setup from the repository.
+// whole snapshot of the Instructions ("How to work on this project"), the command environment and its Signed callers. A
+// viewer whose role has Project settings (a Lead), and the team's Owners and Admins in every project, members of it or
+// not, save a revision, roll back to an earlier one, and approve or decline proposals; any other member of the project
+// proposes. Roll back saves a new revision with the old snapshot, so history is never rewritten. The browser origins an
+// older revision declares are kept as they are: sites have a page of their own (`settings/project-sites.tsx`). Workspace
+// setup, today's lifecycle view of the project's base space, stays beneath while workspaces still read their setup from
+// the repository.
 import { Button } from '@gitspace/ui';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import {
@@ -128,10 +129,10 @@ function TextArea({ label, value, onChange, rows, mono = false, placeholder }: {
 
 function lines(text: string): string[] { return text.split('\n').map((line) => line.trim()).filter(Boolean); }
 
-/** The form's text as a snapshot, keeping `profiles` from the current revision; or why it isn't one. It always carries
- * `variants` (`{}` when every section is empty), so the save writes this page's sections rather than keeping the
- * current revision's. */
-function snapshotOf(form: { instructions: string; variants: Readonly<Record<VariantSlot, string>>; origins: string; path: string; env: string; signedCallers: string }, profiles: readonly string[]): { snapshot: EnvironmentSnapshot } | { error: string } {
+/** The form's text as a snapshot, keeping the profiles and browser origins of `current`, the current revision's; or why it
+ * isn't one. It always carries `variants` (`{}` when every section is empty), so the save writes this page's sections
+ * rather than keeping the current revision's. */
+function snapshotOf(form: { instructions: string; variants: Readonly<Record<VariantSlot, string>>; path: string; env: string; signedCallers: string }, { profiles, browser }: Pick<EnvironmentSnapshot, 'profiles' | 'browser'>): { snapshot: EnvironmentSnapshot } | { error: string } {
   const env: Record<string, string> = {};
   for (const [index, line] of lines(form.env).entries()) {
     const split = line.indexOf('=');
@@ -143,10 +144,10 @@ function snapshotOf(form: { instructions: string; variants: Readonly<Record<Vari
   const { signedCallers } = routes;
   const path = lines(form.path);
   const terminal = { ...(path.length ? { path } : {}), ...(Object.keys(env).length ? { env } : {}) };
-  const parsed = EnvironmentSnapshotSchema.safeParse({ instructions: form.instructions, profiles, browser: { origins: lines(form.origins) }, ...(path.length || Object.keys(env).length ? { terminal } : {}), ...(signedCallers.length ? { signedCallers } : {}), variants: variantsOf((slot) => form.variants[slot]) ?? {} });
+  const parsed = EnvironmentSnapshotSchema.safeParse({ instructions: form.instructions, profiles, browser, ...(path.length || Object.keys(env).length ? { terminal } : {}), ...(signedCallers.length ? { signedCallers } : {}), variants: variantsOf((slot) => form.variants[slot]) ?? {} });
   if (parsed.success) return { snapshot: { ...parsed.data, variants: parsed.data.variants ?? {} } };
   const issue = parsed.error.issues[0];
-  const field = issue?.path[0] === 'browser' ? `Browser origins, line ${Number(issue.path[2] ?? 0) + 1}` : issue?.path[0] === 'terminal' ? issue.path[1] === 'path' ? `PATH entries, line ${Number(issue.path[2] ?? 0) + 1}` : `Environment variable ${String(issue.path[2] ?? '')}` : issue?.path[0] === 'variants' ? 'Variants' : 'Instructions';
+  const field = issue?.path[0] === 'terminal' ? issue.path[1] === 'path' ? `PATH entries, line ${Number(issue.path[2] ?? 0) + 1}` : `Environment variable ${String(issue.path[2] ?? '')}` : issue?.path[0] === 'variants' ? 'Variants' : 'Instructions';
   return { error: `${field}: ${issue?.message ?? 'not valid'}` };
 }
 
@@ -192,11 +193,11 @@ export function ProjectEnvironment({ projectId, projectName, access, proposesLib
   const closed = (): void => { setDialog(null); void load(); };
   return <PageCanvas>
     <PageHeader kicker={`${projectName} · Project settings`} title="Environment"
-      description={`How to work on ${projectName}, the browser origins it declares, its command environment and its signed callers, saved as numbered revisions. Every revision keeps its diff, and Roll back saves an earlier one again as a new revision.`} actions={change} />
+      description={`How to work on ${projectName}, its command environment and its signed callers, saved as numbered revisions. Every revision keeps its diff, and Roll back saves an earlier one again as a new revision. The sites agents may open are under Project settings › Sites.`} actions={change} />
     <div className="flex flex-col gap-8">
       {error ? <div className="flex flex-col items-start gap-2"><FlowError>{error}</FlowError><Button variant="ghost" size="compact" onClick={() => void load()}>Retry</Button></div> : null}
       {view === null ? error ? null : <Hint>Loading revisions…</Hint> : <>
-        <Note>Revisions are kept here. Once one is saved, workspaces take its browser origins, command environment, machine profiles and signed callers; until then they read those from the repository, as Workspace setup below shows.</Note>
+        <Note>Revisions are kept here. Once one is saved, workspaces take its command environment, machine profiles and signed callers; until then they read those from the repository, as Workspace setup below shows.</Note>
         {importError ? <FlowError>The import from the repository did not run: {importError}</FlowError> : null}
         {proposals.length ? <Section title="Proposals" description={`Changes proposed against a saved revision. ${access === 'save' ? 'Each is in your Needs you until it is decided. Approving one makes it current, re-applied to the current revision when a newer one was saved since.' : 'A Lead, Owner or Admin approves it here; it is in their Needs you until then.'}`}>
           <Rows label="Proposals">{proposals.map((proposal, index) => <Row key={proposal.n} index={index} title={<span data-proposal={proposal.n}>Revision {proposal.n}: {proposal.summary}</span>}
@@ -215,9 +216,6 @@ export function ProjectEnvironment({ projectId, projectName, access, proposesLib
           </div> : <Hint>No revision is saved yet. {access === 'save' ? 'Write the first revision to start the history.' : access === 'propose' ? 'Propose the first one; a Lead, Owner or Admin approves it.' : ''}</Hint>}
         </Section>
         {current ? <>
-          <Section title="Browser origins" description="The sites this revision declares, one host pattern each.">
-            {current.snapshot.browser.origins.length ? <ul aria-label="Browser origins" className="flex flex-wrap gap-1.5">{current.snapshot.browser.origins.map((origin) => <li key={origin}><Pill>{origin}</Pill></li>)}</ul> : <Hint>None declared.</Hint>}
-          </Section>
           <Section title="Command environment" description="PATH entries (checkout-relative or ~/) and plain environment variables this revision declares for commands.">
             {current.snapshot.terminal ? <Summary rows={[['PATH entries', current.snapshot.terminal.path?.join(', ') || 'None'], ['Variables', Object.entries(current.snapshot.terminal.env ?? {}).map(([name, value]) => `${name}=${value}`).join(', ') || 'None']]} /> : <Hint>None declared.</Hint>}
           </Section>
@@ -253,7 +251,6 @@ function EditDialog({ projectId, projectName, current, propose, onSaved, onClose
   const [form, setForm] = useState(() => ({
     instructions: base?.instructions ?? `# How to work on ${projectName}\n\n`,
     variants: variantForm(base),
-    origins: (base?.browser.origins ?? []).join('\n'),
     path: (base?.terminal?.path ?? []).join('\n'),
     env: Object.entries(base?.terminal?.env ?? {}).map(([name, value]) => `${name}=${value}`).join('\n'),
     signedCallers: signedCallerLines(base ?? {}).join('\n'),
@@ -263,7 +260,7 @@ function EditDialog({ projectId, projectName, current, propose, onSaved, onClose
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [made, setMade] = useState<number | null>(null);
-  const built = snapshotOf(form, base?.profiles ?? []);
+  const built = snapshotOf(form, base ?? EMPTY_ENVIRONMENT_SNAPSHOT);
   const snapshot = 'snapshot' in built ? built.snapshot : null;
   const diff = snapshot ? revisionDiff(base ?? undefined, snapshot) : [];
   const changed = diff.filter((line) => line.startsWith('+') || line.startsWith('-')).length;
@@ -312,7 +309,6 @@ function EditDialog({ projectId, projectName, current, propose, onSaved, onClose
             </div>)}
           </div>
         </details>
-        <TextArea label="Browser origins (one per line: host, *.host or *)" value={form.origins} onChange={edit('origins')} rows={3} mono placeholder="app.example.com" />
         <div className="grid gap-3 sm:grid-cols-2">
           <TextArea label="PATH entries (one per line)" value={form.path} onChange={edit('path')} rows={3} mono placeholder="node_modules/.bin" />
           <TextArea label="Environment variables (NAME=value per line)" value={form.env} onChange={edit('env')} rows={3} mono placeholder="NODE_ENV=development" />

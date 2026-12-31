@@ -27,7 +27,7 @@ An agent ends every turn in one of three ways. When it needs you to decide, allo
 
 In a team with several people, only a workspace's holders prompt its agent and answer its questions; others leave notes. See [The handle](/teams#the-handle). An answer runs as whoever gave it, from the browser or an MCP client: the agent goes on in a turn with your role, your GitHub and your secrets. Someone who doesn't hold the workspace can still decide what waits on them, such as a script to approve or a value to fill in. That decides only this one thing: the agent goes on as the person whose turn asked, never with the other person's rights. If someone else's turn is still running, your answer waits for it to end.
 
-Agents don't ask before each tool call. People decide plans, [approved scripts](/approvals), lifecycle scripts, browser sites, and secret entry; an agent can't grant any of these to itself. Project browser approval and allowed-domain restrictions apply to signed-in Chrome access.
+Agents don't ask before each tool call. People decide plans, [approved scripts](/approvals), lifecycle scripts, [sites in their Chrome](/environment#sites-in-chrome), and secret entry; an agent can't grant any of these to itself.
 
 A completed machine command can still return its saved result after that machine disconnects; this does not rerun its command.
 

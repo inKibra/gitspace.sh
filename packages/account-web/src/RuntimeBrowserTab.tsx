@@ -13,6 +13,7 @@ import { BrowserShares, ShareTab, type BrowserShareOptions } from './RuntimeBrow
 import { ChromePowerBadges, ChromePowers } from './RuntimeBrowserPowers.js';
 import type { ThreadActions } from './comment-threads.js';
 import { useLiveChanges } from './live-notices.js';
+import { WorkspaceSites } from './RuntimeBrowserSites.js';
 import { useNow, usePaneActive, usePaneReturn } from './pane.js';
 import { browserPluginsUrl, navigateProductUrl } from './routes.js';
 import { rpcClient } from './rpc-client.js';
@@ -51,15 +52,6 @@ const COMMENTS_SHOWN = 100;
 /** On your Chrome, Capture here records screencast frames; video with sound needs your click in Chrome itself. */
 const CHROME_CAPTURE_HINT = 'Capture here records the tab without sound. For video with sound, click Capture on the tab in Chrome (the GitSpace toolbar on the page or the extension’s popup).';
 const TAB_ORIGIN: Record<NonNullable<Tab['addedBy']>, string> = { agent: 'Opened by agent', you: 'You added it', page: 'Opened by a page' };
-/** What the composer gets from Ask agent to add a site, offered while the project has no saved Environment revision;
- * the user names the site and sends it. */
-const ADD_SITE_REQUEST = 'Please add this site to browser.origins in .gitspace/bundle.json and commit it, so I can approve it in Environment: ';
-/** Where the approved sites are declared, up to the Environment link that follows it. */
-function sitesCaption(sites: RuntimeBrowserOverview['sites']): string {
-  if (sites.source.kind === 'environment') return sites.origins.length ? `From Environment revision ${sites.source.n}, approved in ` : 'No sites approved yet. Add them to the project’s browser origins in Project settings › Environment, then approve them in ';
-  if (!sites.origins.length) return 'No sites approved yet. They come from .gitspace/bundle.json once you approve them in ';
-  return sites.source.commit ? `From .gitspace/bundle.json at ${sites.source.commit.slice(0, 7)}, approved in ` : 'From .gitspace/bundle.json, approved in ';
-}
 const PlusGlyph = glyph(Plus);
 const StopGlyph = glyph(StopCircle);
 /** Chrome's own tab-group colours, the ones the extension draws its group dots with, so a group looks the same here as
@@ -119,11 +111,11 @@ function age(ms: number): string {
   return `${Math.floor(seconds / 3600)} h ago`;
 }
 
-/** The Inspector's Browser tab: the approved sites; this workspace's browsers (each Chrome this project approved, with its
- * tab group and who acts there, the cloud browser and each attached machine's headless browser) with their tabs and
- * previews; captures; recent runs; shares; page comments; and recovery records when there are any. `onCompose` adds text
- * to the chat composer's draft. */
-export function RuntimeBrowserTab({ snapshot, projectName, browsers, machines, onOpenEnvironment, onCompose }: { snapshot: RuntimeSnapshot; projectName: string; browsers: WorkspaceBrowsers; machines: readonly { id: string; label: string }[]; onOpenEnvironment(): void; onCompose?: (text: string) => void }) {
+/** The Inspector's Browser tab: the sites agents may open here; this workspace's browsers (each Chrome this project
+ * approved, with its tab group and who acts there, the cloud browser and each attached machine's headless browser) with
+ * their tabs and previews; captures; recent runs; shares; page comments; and recovery records when there are any.
+ * `onCompose` adds text to the chat composer's draft. */
+export function RuntimeBrowserTab({ snapshot, projectName, browsers, machines, onCompose }: { snapshot: RuntimeSnapshot; projectName: string; browsers: WorkspaceBrowsers; machines: readonly { id: string; label: string }[]; onCompose?: (text: string) => void }) {
   const identity = useMemo(() => RuntimeIdentitySchema.parse(snapshot), [snapshot.projectId, snapshot.workspaceId]);
   const { request, overview, read: readOverview } = browsers;
   // Keyed by content so a new snapshot with the same machines does not reread the records.
@@ -278,11 +270,7 @@ export function RuntimeBrowserTab({ snapshot, projectName, browsers, machines, o
     {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
     {overview === null && !browsers.error ? <p role="status" className="text-caption text-muted-foreground">Loading browsers…</p> : null}
     {overview ? <>
-      <section aria-label="Approved sites" className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2"><h3 className="text-body font-medium">Approved sites</h3>{onCompose && overview.sites.source.kind === 'repository' ? <Button variant="ghost" size="compact" onClick={() => onCompose(ADD_SITE_REQUEST)}>Ask agent to add a site</Button> : null}</div>
-        {overview.sites.origins.length ? <ul className="flex flex-wrap gap-1.5">{overview.sites.origins.map(site => <li key={site.pattern} className="inline-flex items-center gap-1 rounded-md bg-surface-3 px-2 py-0.5 font-mono text-caption">{site.pattern}<span className="font-sans text-muted-foreground">· {site.level}</span></li>)}</ul> : null}
-        <p className="text-caption text-muted-foreground">{sitesCaption(overview.sites)}<button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={onOpenEnvironment}>Environment</button>. Your Chrome only opens these; the cloud browser is unrestricted.</p>
-      </section>
+      <WorkspaceSites projectId={identity.projectId} projectName={projectName} sites={overview.sites.origins} onChanged={() => void readOverview()} />
       {approved.length === 0 ? overview.chromes.length ? <section aria-label="Chrome approval" className="flex flex-col gap-3 rounded-xl border border-[#f59e0b]/50 bg-[#f59e0b]/10 p-3">
         <div>
           <h3 className="text-body font-medium">Agents here can&apos;t use a Chrome yet</h3>

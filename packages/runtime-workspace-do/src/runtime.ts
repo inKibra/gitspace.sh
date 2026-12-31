@@ -7,7 +7,7 @@ import { appendNotice, CacheNoticesDoc } from './notices.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { diffRevisions, type Op } from '@earendil-works/chord/delta';
 import { createRuntimeHarness, createConversationTools, AgentDefinitionContextDoc, BlockAsksDoc, BlockCorrectionsDoc, BlockFixEntry, CommentLookupDoc, MediaPinsDoc, StagedCommentsDoc, SubagentRunQueueDoc, commentWindow, correctedReply, type SubagentMetadata, ProcessExitsDoc, QuestionsDoc, WorkspaceDoc, answerMcpElicitation, answerPlan, closeRepliedQuestions, expireMcpElicitations, expireSecureInputs, mcpElicitationResult, questionRefusal, recordMachineReconnection, recordProcessExit, replyQuestion, secureInputOpen, settleSecureInput, exportCloneContext, buildSelectedContext, importWorkspaceContext, type DriveTextReader, type ExportedWorkspaceContext, type PlanDecision, type QuestionClosure, type ToolServices, type RuntimeHarnessOptions } from '@gitspace/runtime-core';
-import { RuntimeApprovalAnswerSchema, RuntimeJsonSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSnapshotSchema, RuntimeWatchEventSchema, RuntimeToolResultSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, attachmentOutOfStep, questionState, receiptDigest, scriptQuestionId, type RuntimeMcpElicitationForm, type RuntimeToolResult, type RuntimeSnapshot, type RuntimeWatchEvent, type RuntimeSubmitInput, type RuntimeCancelInput, type RuntimeAnswerInput, type RuntimeGitCheckpoint, type RuntimeTurnStarter, type RuntimeWorkspaceStatus, type WorkspaceContextHandoff } from '@gitspace/protocol-runtime';
+import { RuntimeApprovalAnswerSchema, RuntimeJsonSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSnapshotSchema, RuntimeWatchEventSchema, RuntimeToolResultSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, attachmentOutOfStep, questionState, receiptDigest, scriptQuestionId, type RuntimeMcpElicitationForm, type RuntimeToolResult, type RuntimeSiteQuestion, type RuntimeSnapshot, type RuntimeWatchEvent, type RuntimeSubmitInput, type RuntimeCancelInput, type RuntimeAnswerInput, type RuntimeGitCheckpoint, type RuntimeTurnStarter, type RuntimeWorkspaceStatus, type WorkspaceContextHandoff } from '@gitspace/protocol-runtime';
 import type { CommentsDocument } from '@gitspace/protocol-runtime/comments';
 import { DurableObjectSqliteDatabase } from './sqlite.js';
 import { AttachmentStore, isAttachmentOnline, isAttachmentReady, type AttachmentServices } from './attachments.js';
@@ -154,6 +154,11 @@ export type WorkspaceRuntime = {
    * `starter`: its open card, whose id begins with `card`, closes as answered, and that conversation hears `text` as its
    * next input, starting a turn when it is idle. Without an open card nothing changes. */
   proposalDecided(input: { card: string; approved: boolean; text: string; starter: RuntimeTurnStarter }): Promise<void>;
+  /** The site question `questionId` asks for (`ask_site`), null once it is closed. */
+  siteQuestion(questionId: string): Promise<RuntimeSiteQuestion | null>;
+  /** `starter` answered it on its card, or decided the site it waited for: it closes with `choice` and its conversation
+   * hears `text` as its next input. One that is closed already stays as it is. */
+  siteAnswered(input: { questionId: string; choice: string; text: string; starter: RuntimeTurnStarter }): Promise<void>;
   /** You took a tab the agent was using, or handed one back (docs/APERTURE-DESIGN.md §7.2), or asked for a capture's
    * steps to be replayed (§11); a person commented on a page or replied in a comment thread (§9): an event for the
    * main conversation, which starts a turn when it is idle (after the current one when it is busy). `starter`: who handed
@@ -976,6 +981,16 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       const asked = (await harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items.find(item => item.id === questionId);
       if (!asked || questionState(asked) !== 'open') return;
       await runtime.lifecycle.closeQuestion(questionId, input.starter, async () => ({ closure: { answer: input.outcome, text: input.text }, value: undefined }));
+      publish(); await line;
+    },
+    async siteQuestion(questionId) {
+      const asked = (await harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items.find(item => item.id === questionId);
+      return asked?.site && questionState(asked) === 'open' ? asked.site : null;
+    },
+    async siteAnswered({ questionId, choice, text, starter }) {
+      const asked = (await harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items.find(item => item.id === questionId);
+      if (!asked?.site || questionState(asked) !== 'open') return;
+      await runtime.lifecycle.closeQuestion(questionId, starter, async () => ({ closure: { answer: [choice], text }, value: undefined }));
       publish(); await line;
     },
     noticeWhenReady(input) {

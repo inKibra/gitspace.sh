@@ -8,3 +8,16 @@ export function browserOriginMatches(pattern: string, hostname: string): boolean
   if (pattern === '*') return true;
   return pattern.startsWith('*.') ? host.endsWith(`.${pattern.slice(2)}`) : host === pattern;
 }
+
+/** Whether every host pattern `inner` allows, `outer` allows too. */
+export function browserOriginCovers(outer: string, inner: string): boolean {
+  if (outer === '*' || outer === inner) return true;
+  return outer.startsWith('*.') && inner !== '*' && (inner.startsWith('*.') ? inner.slice(2) : inner).endsWith(`.${outer.slice(2)}`);
+}
+
+/** What of a project's `sites` a person's own list `own` allows too: a site as it is where the list covers it, and the
+ * narrower patterns of the list where the site covers those. */
+export function commonBrowserSites<Site extends { pattern: string }>(sites: readonly Site[], own: readonly string[]): Site[] {
+  return sites.flatMap((site) => own.some((pattern) => browserOriginCovers(pattern, site.pattern)) ? [site]
+    : own.filter((pattern) => browserOriginCovers(site.pattern, pattern)).map((pattern) => ({ ...site, pattern })));
+}

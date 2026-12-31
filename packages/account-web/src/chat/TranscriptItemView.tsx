@@ -13,7 +13,7 @@ import { MessageBlockDocument } from '../blocks/BlockDocument.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { glyph } from '../glyph.js';
 import { MediaPins } from '../resource-files.js';
-import { AskBlockView, AskSecureInputCall, AskTakeoverCall, EnvironmentCall, McpElicitationCall } from './AskCards.js';
+import { AskBlockView, AskSecureInputCall, AskSiteCall, AskTakeoverCall, EnvironmentCall, McpElicitationCall } from './AskCards.js';
 import { GhostAskCall } from '../ghost/GhostAskCall.js';
 import { AuthorFace } from './author.js';
 import { AutomationCard, CompactionRow, EventCard, Notice, NoticeRow, OutsideSyncRow, parseOutsideSyncNotice, PERMISSION_BADGE, WorkspaceReportRow } from './EventCards.js';
@@ -130,6 +130,7 @@ export function TranscriptItemView({ item, active, onAnswer, state, onStateChang
         : item.tool === 'ghost_ask' ? <GhostAskCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'ask_takeover' ? <AskTakeoverCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'ask_secure_input' ? <AskSecureInputCall block={item} state={state} onStateChange={onStateChange} />
+        : item.tool === 'ask_site' ? <AskSiteCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'fill_secret' ? <FillSecretCall block={item} state={state} onStateChange={onStateChange} />
         : scriptSubmission(item) ? <ScriptSubmitCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'environment' ? <EnvironmentCall block={item} state={state} onStateChange={onStateChange} />

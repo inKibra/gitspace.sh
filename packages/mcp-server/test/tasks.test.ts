@@ -56,10 +56,6 @@ const ENVIRONMENT_WAITS: Array<{ name: string; key: string; environment: Partial
       ],
     },
   },
-  {
-    name: 'a browser site waiting for approval', key: 'browser-sites', message: 'Approve bank.example in Environment',
-    environment: { browserSites: [{ pattern: 'docs.example', state: 'approved', hash: `sha256:${'d'.repeat(64)}`, level: 'full' }, { pattern: 'bank.example', state: 'needs-approval', hash: `sha256:${'e'.repeat(64)}` }, { pattern: 'staging.example', state: 'uncommitted' }] },
-  },
 ];
 /** The questions only a person decides on their cards, each with the wait the task names. */
 const PERSON_WAITS: Array<{ name: string; question: NonNullable<RuntimeRun['question']>; message: string }> = [

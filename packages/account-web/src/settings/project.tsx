@@ -2,7 +2,7 @@
 // project picker at the top of its own nav, then the project's pages. Every page is one entry of PROJECT_SETTINGS_PAGES,
 // addressed as `/settings?project=<id>&page=<id>`; the picker keeps the page and changes the project.
 import { Select, SelectContent, SelectItem, SelectTrigger, type IconComponent } from '@gitspace/ui';
-import { GitBranch01, Mail01, Stars01, Terminal, Zap } from '@untitledui/icons';
+import { GitBranch01, Mail01, Monitor01, Stars01, Terminal, Zap } from '@untitledui/icons';
 import type { JoinableProject } from '@gitspace/protocol/account-directory';
 import type { CloudProjectOperation } from '@gitspace/protocol';
 import type { ReactNode } from 'react';
@@ -13,15 +13,17 @@ import { glyph } from '../glyph.js';
 import { PROJECT_SETTINGS_PAGE_IDS, PROJECT_SETTINGS_PAGE_LABELS, SETTINGS_PAGE_PARAM, type ProjectSettingsPageId } from '../routes.js';
 import { FullPage, NavGroup, NavItem } from './frame.js';
 import { ProjectProfile } from './inference.js';
+import { ProjectSitesPage } from './project-sites.js';
 
 /** The pages the app renders from its own data. */
-export type ProjectSurfaceId = Exclude<ProjectSettingsPageId, 'repositories' | 'inference'>;
+export type ProjectSurfaceId = Exclude<ProjectSettingsPageId, 'repositories' | 'inference' | 'sites'>;
 
 /** A page's nav icon, and the description under its header; null for a page that draws its own header. */
 const PROJECT_SETTINGS_PAGES: Readonly<Record<ProjectSettingsPageId, { icon: IconComponent; description: string | null }>> = {
   repositories: { icon: glyph(GitBranch01), description: 'The project\'s repositories: their addresses, base branch and origin, and how GitSpace reaches them.' },
   inference: { icon: glyph(Stars01), description: 'The inference profile every workspace in this project uses. What it allows and who is connected is under Settings › Inference.' },
   contacts: { icon: glyph(Mail01), description: null },
+  sites: { icon: glyph(Monitor01), description: null },
   environment: { icon: glyph(Terminal), description: null },
   automations: { icon: glyph(Zap), description: null },
 };
@@ -77,7 +79,9 @@ export function ProjectSettingsPage({ projects, loading, projectId, page, atMenu
     ? <ProjectRepositories key={project.id} project={project} operations={operations.filter((operation) => operation.projectId === project.id)} onSetBaseBranch={onSetBaseBranch} machines={machines} onAttachMachine={() => onOpen(project.id, 'environment')} />
     : page === 'inference'
       ? <ProjectProfile key={project.id} project={{ id: project.id, name: project.name }} />
-      : surfaces[page];
+      : page === 'sites'
+        ? <ProjectSitesPage key={project.id} project={{ id: project.id, name: project.name }} />
+        : surfaces[page];
   return <FullPage back={`Back to ${project.name}`} onBack={onBack} atMenu={atMenu} onMenu={onMenu} nav={nav}>
     <div key={`${project.id}:${page}`} data-settings-page={page} className="flex min-h-0 flex-1 flex-col">
       {entry.description === null ? content : <PageCanvas>

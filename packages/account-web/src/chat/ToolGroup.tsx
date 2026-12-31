@@ -46,7 +46,7 @@ export interface GroupCall {
 export type ToolRun<T> = { tools: false; entry: T } | { tools: true; entries: T[] };
 
 /** Custom messages the runtime recorded as calls, the legacy `todo` call, `ghost_ask` calls (their question and answer
- * show as a card), calls whose takeover, secure-input or lifecycle approval card shows in their place, fill_secret
+ * show as a card), calls whose takeover, secure-input, site or lifecycle approval card shows in their place, fill_secret
  * calls that filled (a "Filled … · value not shown" row), `script submit` calls (their approval card follows them), and
  * calls an MCP server paused for input (their cards follow them) stay rows of their own. */
 function groupable(item: TranscriptItem, cards: QuestionCards | null): boolean {
@@ -54,6 +54,7 @@ function groupable(item: TranscriptItem, cards: QuestionCards | null): boolean {
   if (cards?.questions.some((question) => question.kind === 'mcp-elicitation' && question.mcpElicitation?.callId === item.toolCallId)) return false;
   if (item.tool === 'ask_takeover') return !cards?.questions.some((question) => question.kind === 'takeover' && question.takeover?.callId === item.toolCallId);
   if (item.tool === 'ask_secure_input') return !cards?.questions.some((question) => question.kind === 'secure-input' && question.secureInput?.callId === item.toolCallId);
+  if (item.tool === 'ask_site') return !cards?.questions.some((question) => question.site?.callId === item.toolCallId);
   if (item.tool === 'environment') return !cards?.questions.some((question) => question.kind === 'lifecycle-approval' && question.lifecycle?.callId === item.toolCallId);
   if (item.tool === 'fill_secret') return !RuntimeSecretFilledSchema.safeParse(item.details).success;
   if (scriptSubmission(item)) return false;

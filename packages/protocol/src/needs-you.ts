@@ -4,10 +4,10 @@
 import type { InputOf } from 'result-rpc';
 import { wire } from './json-wire.js';
 
-/** The Settings pages a row can be fixed on. */
+/** The Settings pages a row can be fixed on. `project-sites` is a page of the settings of the project the row names. */
 export const NEED_PAGES = [
   'my-inference', 'my-plugins', 'my-browsers', 'my-secrets', 'my-scripts', 'my-machines', 'my-people',
-  'people', 'inference', 'plugins', 'browsers', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github',
+  'people', 'inference', 'plugins', 'browsers', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github', 'project-sites',
 ] as const;
 export type NeedPage = (typeof NEED_PAGES)[number];
 

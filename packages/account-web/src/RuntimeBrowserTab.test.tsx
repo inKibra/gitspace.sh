@@ -15,7 +15,8 @@ import { liveViewId, type LiveView } from './viewer/live-view.js';
 import { LiveViewPane } from './viewer/LiveViews.js';
 
 const rpc = vi.hoisted(() => ({ session: vi.fn() }));
-vi.mock('./rpc-client.js', () => ({ rpcClient: { runtime: rpc } }));
+const projectSites = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
+vi.mock('./rpc-client.js', () => ({ rpcClient: { runtime: rpc, projects: { sites: projectSites } } }));
 vi.mock('./browser-relay-client.js', () => ({ projectBrowserSettings: vi.fn(), updateProjectBrowserSettings: vi.fn() }));
 // A live tab signs its socket with this browser's device; these tests have none, so it never connects.
 vi.mock('./device-session.js', () => ({ currentDevice: vi.fn(async () => null), deviceRejected: vi.fn() }));
@@ -69,7 +70,7 @@ function Tab({ machines, onCompose }: { machines: readonly { id: string; label: 
   const browsers = useWorkspaceBrowsers(snapshot, undefined);
   const [view, setView] = useState<LiveView | null>(null);
   return <ResourceNavigation.Provider value={(request) => { if ('view' in request) setView(request.view); }}>
-    <RuntimeBrowserTab snapshot={snapshot} projectName="Ledger" browsers={browsers} machines={machines} onOpenEnvironment={() => {}} onCompose={onCompose} />
+    <RuntimeBrowserTab snapshot={snapshot} projectName="Ledger" browsers={browsers} machines={machines} onCompose={onCompose} />
     {view ? <LiveViewPane key={liveViewId(view)} view={view} snapshot={snapshot} browsers={browsers} frame={{ projectId: 'project', spaceId: 'workspace', run: null, room: null, width: 'computer', onWidth: () => undefined }} /> : null}
   </ResourceNavigation.Provider>;
 }
@@ -107,6 +108,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   vi.clearAllMocks();
+  projectSites.get.mockResolvedValue({ status: 'ok', value: { sites: [], mayAllow: true, leads: ['Mina'] } });
   overview = { sites: { origins: [{ pattern: 'httpbin.org', level: 'interact' }, { pattern: 'github.com', level: 'read' }, { pattern: 'localhost', level: 'full' }], source: { kind: 'repository', commit: null } }, cloud: { groupId: null, running: 0, tabs: [] }, machines: [], chromes: [{ pairingId: work, name: 'Work Chrome', note: '', connected: true, approved: false, isDefault: false, ...empty, ...brads }], runs: [] };
   previews = {};
   captures = [];
@@ -163,10 +165,10 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-it('shows each approved site as host · level', async () => {
+it('shows each site the workspace may open with what agents may do there', async () => {
   await render();
-  const sites = [...container.querySelectorAll('[aria-label="Approved sites"] li')].map(chip => chip.textContent);
-  expect(sites).toEqual(['httpbin.org· interact', 'github.com· read', 'localhost· full']);
+  const sites = [...labelled('Sites this workspace may open').querySelectorAll('li')].map(chip => chip.textContent);
+  expect(sites).toEqual(['httpbin.org· Click and type', 'github.com· Look only', 'localhost· Run scripts too']);
 });
 
 it('offers to approve a confirmed team Chrome when none is approved here, making it the default', async () => {
@@ -517,14 +519,12 @@ it('lists captures newest first with their track pills, whether the agent saved 
   expect(rows()).toEqual(['Settings page after the fix']);
 });
 
-it('mentions a capture in the chat composer as a capture link, and asks the agent for a site there', async () => {
+it('mentions a capture in the chat composer as a capture link', async () => {
   const compose = vi.fn<(text: string) => void>();
   captures = [capture(1, { name: 'Login screenshot', tracks: { image: { path: 'image.jpg', width: 1280, height: 720 } } }, { 'image.jpg': '/files/login' })];
   await render([], compose);
   await act(async () => labelled('Mention Login screenshot').click());
   expect(compose).toHaveBeenLastCalledWith(`capture://${captureId(1)} `);
-  await act(async () => button('Ask agent to add a site').click());
-  expect(compose).toHaveBeenLastCalledWith(expect.stringContaining('browser.origins in .gitspace/bundle.json'));
 });
 
 it('opens a screenshot as its image and a Chrome recording with sound as a video, without reading its frames', async () => {
@@ -870,24 +870,32 @@ it('Show on page brings a Chrome thread’s tab forward, opens a share thread’
   expect(commands('browserCommentShow')).toHaveLength(1);
 });
 
-it('names the commit the approved sites were read at', async () => {
-  overview = { ...overview, sites: { ...overview.sites, source: { kind: 'repository', commit: 'dd0a157c4b1e9f2a3d5c6b7a8e9f0a1b2c3d4e5f' } } };
+it('puts a site on the project’s list where the viewer allows sites, and reads what the workspace may open again', async () => {
   await render();
-  expect(labelled('Approved sites').querySelector('p')?.textContent).toBe('From .gitspace/bundle.json at dd0a157, approved in Environment. Your Chrome only opens these; the cloud browser is unrestricted.');
+  projectSites.put.mockResolvedValue({ status: 'ok', value: { sites: [{ pattern: 'maps.example', level: 'read', app: false, by: 'Mina', proposed: false }], mayAllow: true, leads: ['Mina'] } });
+  const before = commands('browserOverview').length;
+  await addSite('https://maps.example/route', 'Add site');
+  expect(projectSites.put).toHaveBeenCalledWith({ projectId: 'project', pattern: 'maps.example', level: 'read', app: false });
+  expect(labelled('Sites this workspace may open').querySelector('[role="status"]')?.textContent).toBe('maps.example is allowed in Ledger.');
+  expect(commands('browserOverview').length).toBeGreaterThan(before);
 });
 
-it('names the Environment revision that declares the sites, and offers no agent request to edit the bundle', async () => {
-  overview = { ...overview, sites: { ...overview.sites, source: { kind: 'environment', n: 7 } } };
-  await render([], vi.fn<(text: string) => void>());
-  expect(labelled('Approved sites').querySelector('p')?.textContent).toBe('From Environment revision 7, approved in Environment. Your Chrome only opens these; the cloud browser is unrestricted.');
-  expect(labelled('Approved sites').textContent).not.toContain('Ask agent to add a site');
-});
-
-it('says where to add sites when the Environment revision declares none approved', async () => {
-  overview = { ...overview, sites: { origins: [], source: { kind: 'environment', n: 7 } } };
+it('proposes a site for whoever may not allow it, and says why one was refused', async () => {
+  projectSites.get.mockResolvedValue({ status: 'ok', value: { sites: [], mayAllow: false, leads: ['Mina'] } });
   await render();
-  expect(labelled('Approved sites').querySelector('p')?.textContent).toBe('No sites approved yet. Add them to the project’s browser origins in Project settings › Environment, then approve them in Environment. Your Chrome only opens these; the cloud browser is unrestricted.');
+  projectSites.put.mockResolvedValueOnce({ status: 'error', error: new Error('Ledger is archived') });
+  await addSite('maps.example', 'Propose site');
+  expect(labelled('Sites this workspace may open').querySelector('[role="alert"]')?.textContent).toContain('Ledger is archived');
+  projectSites.put.mockResolvedValueOnce({ status: 'ok', value: { sites: [{ pattern: 'maps.example', level: 'read', app: false, by: 'Sam', proposed: true }], mayAllow: false, leads: ['Mina'] } });
+  await act(async () => button('Propose site').click());
+  expect(labelled('Sites this workspace may open').querySelector('[role="status"]')?.textContent).toContain('Mina is asked to allow it.');
 });
+async function addSite(address: string, label: string) {
+  const input = labelled('Sites this workspace may open').querySelector('input');
+  if (!input) throw new Error('No field for a site');
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, address); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => button(label).click());
+}
 
 it('lists recent runs newest first with when and where they ran, failures and refusals in red, and their details on demand', async () => {
   overview = { ...overview, runs: [

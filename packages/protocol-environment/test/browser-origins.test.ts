@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { BrowserOriginPatternSchema, EnvironmentBundleSchema, LifecycleMutationSchema, LifecycleStateSchema, approvedBrowserOrigins, approvedBrowserSites, browserOriginHash, browserOriginLevel, browserOriginMatches, emptyLifecycleState, executionHash, projectEnvironmentState, transitionLifecycle, type LifecycleMutation, type LifecycleState } from '../src/index.js';
+import { BrowserOriginPatternSchema, EnvironmentBundleSchema, LifecycleMutationSchema, LifecycleStateSchema, approvedBrowserOrigins, approvedBrowserSites, browserOriginHash, browserOriginLevel, browserOriginMatches, commonBrowserSites, emptyLifecycleState, executionHash, transitionLifecycle, workspaceBrowserSites, type LifecycleMutation, type LifecycleState } from '../src/index.js';
 
 const human = { actorId: 'owner-browser', machineId: 'browser', kind: 'browser' as const, lifecycleControl: true };
 const apply = (state: LifecycleState, input: LifecycleMutation, actor = human) => transitionLifecycle({ state, runs: [], actor, now: '2026-10-04T00:00:00.000Z' }, input).state;
@@ -18,24 +18,24 @@ describe('browser origin permissions', () => {
     for (const host of ['https://example.com', 'example.com/path', 'example.com:443', 'example.com@evil.com', '']) expect(browserOriginMatches('*', host)).toBe(false);
   });
 
-  it('reports the sites only the working copy declares as uncommitted and the committed ones as approvable or approved', async () => {
-    const docs = await browserOriginHash('docs.example');
-    const bank = await browserOriginHash('bank.example');
+  it('opens what the project allows, and what was approved for this workspace alone, never an approval of the whole project the list lacks', async () => {
+    const docs = await browserOriginHash('docs.example'), bank = await browserOriginHash('bank.example');
     const state = emptyLifecycleState('project', 'workspace');
-    // The working copy's bundle adds staging.example and drops bank.example, neither committed yet.
-    state.bundleJson = JSON.stringify(EnvironmentBundleSchema.parse({ version: 1, profiles: { base: {} }, browser: { origins: ['docs.example', 'staging.example'] } }));
     state.browserOrigins = [{ pattern: 'docs.example', hash: docs }, { pattern: 'bank.example', hash: bank }];
-    const approved = apply(state, { op: 'approval', scope: 'project', executionHash: bank, approved: true, level: 'read' });
-    expect(projectEnvironmentState(approved, null, false).browserSites).toEqual([
-      { pattern: 'docs.example', state: 'needs-approval', hash: docs },
-      { pattern: 'bank.example', state: 'approved', hash: bank, level: 'read' },
-      { pattern: 'staging.example', state: 'uncommitted' },
-    ]);
-    // A saved Environment revision declares the sites, so the working copy's bundle lists nothing as uncommitted.
-    expect(projectEnvironmentState(approved, 3, false).browserSites).toEqual([
-      { pattern: 'docs.example', state: 'needs-approval', hash: docs },
-      { pattern: 'bank.example', state: 'approved', hash: bank, level: 'read' },
-    ]);
+    const approved = apply(apply(state, { op: 'approval', scope: 'project', executionHash: bank, approved: true }), { op: 'approval', scope: 'workspace', executionHash: docs, approved: true });
+    expect(workspaceBrowserSites(approved, [{ pattern: 'orders.example', level: 'read' }])).toEqual([{ pattern: 'orders.example', level: 'read' }, { pattern: 'docs.example', level: 'full' }]);
+    expect(workspaceBrowserSites(approved, [{ pattern: 'docs.example', level: 'read' }])).toEqual([{ pattern: 'docs.example', level: 'read' }]);
+  });
+
+  it('opens in a person’s own Chrome only what their list and the project’s have in common', () => {
+    const project = [{ pattern: '*.bakery.example' }, { pattern: 'orders.example' }];
+    expect(commonBrowserSites(project, [])).toEqual([]);
+    expect(commonBrowserSites(project, ['orders.example', 'elsewhere.example'])).toEqual([{ pattern: 'orders.example' }]);
+    // The narrower of the two counts, whichever list it is on.
+    expect(commonBrowserSites(project, ['shop.bakery.example', 'badbakery.example'])).toEqual([{ pattern: 'shop.bakery.example' }]);
+    expect(commonBrowserSites([{ pattern: 'shop.bakery.example' }], ['*.bakery.example'])).toEqual([{ pattern: 'shop.bakery.example' }]);
+    expect(commonBrowserSites([{ pattern: 'bakery.example' }], ['*.bakery.example'])).toEqual([]);
+    expect(commonBrowserSites([{ pattern: '*' }], ['orders.example'])).toEqual([{ pattern: 'orders.example' }]);
   });
 
   it('hashes each entry independently and separates origins from executable content', async () => {
@@ -46,9 +46,9 @@ describe('browser origin permissions', () => {
     const state = emptyLifecycleState('project', 'workspace');
     state.browserOrigins = [{ pattern: 'example.com', hash: first }, { pattern: 'other.com', hash: await browserOriginHash('other.com') }];
     const approved = apply(state, { op: 'approval', scope: 'workspace', executionHash: first, approved: true });
-    expect(approvedBrowserOrigins(approved)).toEqual(['example.com']);
+    expect(approvedBrowserSites(approved)).toEqual([{ pattern: 'example.com', level: 'full' }]);
     approved.browserOrigins = approved.browserOrigins.filter(origin => origin.pattern !== 'example.com');
-    expect(approvedBrowserOrigins(approved)).toEqual([]);
+    expect(approvedBrowserSites(approved)).toEqual([]);
     expect(approved.executions).toEqual([]);
   });
 

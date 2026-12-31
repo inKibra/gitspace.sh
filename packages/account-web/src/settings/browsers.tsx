@@ -1,20 +1,24 @@
 // Settings › Browsers. You › Browsers lists the viewer's own paired Chromes, and for a Member the team's too, where a
-// Lead turns them on in their projects; Team › Browsers, for Owners and Admins, lists every Chrome, with whose it is. The
-// last row is the cloud browser, which every project has. A Chrome's panel says where it is on and what agents may do with
-// it there, each switch saved at once with an Undo, and names, notes and unpairs it.
-import { Badge, Button, Switch } from '@gitspace/ui';
+// Lead turns them on in their projects, and on a tab of its own the sites agents may open in the viewer's Chromes
+// (`own-sites.tsx`); Team › Browsers, for Owners and Admins, lists every Chrome, with whose it is. The last row is the
+// cloud browser, which every project has. A Chrome's panel says where it is on and what agents may do with it there, each
+// switch saved at once with an Undo, and names, notes and unpairs it.
+import { Badge, Button, Switch, TabsSubtle, TabsSubtleItem } from '@gitspace/ui';
 import { Plus } from '@untitledui/icons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BROWSER_POWER_LABELS, BROWSER_POWERS, type RuntimeAccountBrowserRelayStatus, type RuntimeProjectBrowserPreferences, type RuntimeProjectBrowserSettings } from '@gitspace/protocol-runtime';
 import { useBrowserPlugins, useLinkedPairing, type BrowserPluginsState } from '../BrowserPlugins.js';
 import { approveChrome, becomesProjectDefault, projectApprovals, withPower } from '../browser-approvals.js';
+import { useOwnSites } from '../browser-sites.js';
 import { EmptyState, StatusDot } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { formatRelativeTime } from '../relative-time.js';
+import { navigateProductUrl, OWN_SITES_PART, ownSitesUrl, SETTINGS_PART_PARAM } from '../routes.js';
 import type { SettingsPageProps } from './props.js';
-import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
+import { SettingsCanvas, Term, useAddressParam, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { useNeedAction, useNeedsChange } from './needs.js';
+import { OwnSitesPart } from './own-sites.js';
 import { PairChromeDialog, shortFingerprint, UpdateExtensionDialog } from './pair-chrome.js';
 import { ScopeBadge } from './scope.js';
 import { ActionDialog, Callout, Field, FlowError, Hint, refusalOf, Row, Rows, Summary } from './team-kit.js';
@@ -46,6 +50,13 @@ export function BrowsersPage({ whose, heading, projects }: Pick<SettingsPageProp
   const [picked, setPicked] = useState<Scope>('all');
   const [filter, setFilter] = useState('');
   const [flow, setFlow] = useState<Flow | null>(null);
+  const sites = useOwnSites(whose === 'yours');
+  const onSites = useAddressParam(SETTINGS_PART_PARAM) === OWN_SITES_PART && whose === 'yours';
+  const showPart = (index: number) => {
+    const url = ownSitesUrl();
+    if (index === 0) url.searchParams.delete(SETTINGS_PART_PARAM);
+    navigateProductUrl(url, 'replace');
+  };
   // A link from a Chrome's popup (`manage`) opens its panel.
   const opening = useRef(manage);
   useEffect(() => { if (opening.current !== null) { open(opening.current); opening.current = null; } });
@@ -101,9 +112,13 @@ export function BrowsersPage({ whose, heading, projects }: Pick<SettingsPageProp
     try { await browsers.forget(pairingId); said('That Chrome was forgotten. Nothing can use it.'); }
     catch (cause) { failed(refusalOf(cause, 'Forget the Chrome')); }
   };
-  return <SettingsCanvas {...heading} picker={picker} line={line} actions={shown.length || filter ? pair : undefined}
-    panel={at && relay ? at.chrome ? <ChromePanel key={at.id} chrome={at.chrome} projects={projects} picked={project} browsers={browsers} onFlow={setFlow} said={said} failed={failed} line={line} onClose={close} />
+  return <SettingsCanvas {...heading} picker={onSites ? undefined : picker} line={line} actions={!onSites && (shown.length || filter) ? pair : undefined}
+    panel={at && relay && !onSites ? at.chrome ? <ChromePanel key={at.id} chrome={at.chrome} projects={projects} picked={project} browsers={browsers} onFlow={setFlow} said={said} failed={failed} line={line} onClose={close} />
       : <CloudPanel workspaces={relay.cloudWorkspaces} onClose={close} /> : null}>
+    {whose === 'yours' ? <div className="mb-5"><TabsSubtle size="compact" aria-label="Your browsers" selectedIndex={onSites ? 1 : 0} onSelect={showPart} idPrefix="own-browsers">
+      <TabsSubtleItem index={0} label={relay ? `Chromes · ${items.length}` : 'Chromes'} /><TabsSubtleItem index={1} label={sites.value ? `Sites · ${sites.value.sites.length}` : 'Sites'} />
+    </TabsSubtle></div> : null}
+    {onSites ? <OwnSitesPart sites={sites} line={{ said, failed }} /> : <>
     {browsers.error ? <div className="mb-3 flex flex-wrap items-center gap-2"><FlowError>{browsers.error}</FlowError><Button variant="tertiary" size="compact" onClick={() => void browsers.refresh()}>Try again</Button></div> : null}
     {started.length ? <section aria-label="Pairing" className="mb-6"><Rows label="Chromes being paired">{started.map((entry, index) => <Row key={entry.pairingId} index={index}
       title={`A Chrome${entry.owner === null ? ' for the team' : ''} hasn’t answered yet`} description="It answers once its code is typed into the extension.">
@@ -119,6 +134,7 @@ export function BrowsersPage({ whose, heading, projects }: Pick<SettingsPageProp
       : filter.trim() ? <EmptyState title={`No browser matches “${filter.trim()}”`} action={<Button variant="tertiary" size="compact" onClick={() => setFilter('')}>Clear filter</Button>} />
         : relay === null ? null : <EmptyState title={scope === 'people' ? 'Nobody has paired a Chrome of their own.' : 'You haven’t paired a Chrome.'} description="Agents can still use the cloud browser. Pair yours when they need a site you’re signed in to." action={scope === 'people' ? undefined : pair} />}
     {relay === null && !browsers.error ? <Hint>Loading browsers…</Hint> : null}
+    </>}
     {pairing ? <PairChromeDialog request={pairing} startTeam={whose === 'team'} projects={projects} browsers={browsers} onClose={() => setPairing(null)}
       onPaired={(pairingId, name, on) => { said(`${name} is paired, and ${on.length ? `on in ${on.length === 1 ? projects.find(({ id }) => id === on[0])?.name ?? 'a project' : `${on.length} projects`}` : 'not in use yet'}.`); if (openId !== pairingId) open(pairingId); }} /> : null}
     {flow?.kind === 'update' ? <UpdateExtensionDialog name={flow.chrome.name} version={flow.chrome.extension?.version ?? null} browsers={browsers} onClose={() => setFlow(null)} /> : null}
@@ -249,7 +265,7 @@ function ChromePanel({ chrome, projects, picked, browsers, onFlow, said, failed,
       {ordered.length > folded ? <div><Button variant="tertiary" size="compact" onClick={() => setAll((now) => !now)}>{all ? 'Show fewer' : `Show ${ordered.length - folded} more, all off`}</Button></div> : null}
       {anyone || projects.length === 0 ? null : <Hint>{owner === null ? 'A project’s Lead, an Owner or an Admin' : owner.name} can turn it on or off for a project.</Hint>}
       <Hint>{owner === null ? <>Agents reach only sites approved for the <Term of="workspace">workspace</Term>. A project’s default is used when a request names no Chrome, after the person’s own default.</>
-        : <>Used only in <Term of="workspace">workspaces</Term> {chrome.yours ? 'you’re' : `${owner.name} is`} <Term of="driving">driving</Term>, and only on sites approved for the workspace.</>}</Hint>
+        : <>Used only in <Term of="workspace">workspaces</Term> {chrome.yours ? 'you’re' : `${owner.name} is`} <Term of="driving">driving</Term>. It opens a site only when the project and {chrome.yours ? 'your' : 'their'} own list allow it.</>}</Hint>
     </PanelSection>
     {chrome.note || canManage ? <PanelSection title="Note for agents"><p className="[overflow-wrap:anywhere]">{chrome.note || <span className="text-muted-foreground">None. Say which account it is signed in to.</span>}</p></PanelSection> : null}
     <section aria-label="Details" className="flex flex-col gap-2">

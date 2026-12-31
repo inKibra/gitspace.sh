@@ -38,9 +38,10 @@ export function Section({ title, part, description, scope, readOnly, actions, ch
 export function Rows({ children, label }: { children: ReactNode; label?: string }) {
   return <CardGroup orientation="inline" border="outlined" proximityHover={false} aria-label={label} className="bg-card">{children}</CardGroup>;
 }
-/** A row: its text takes the room it needs and its controls sit at the right, wrapping under the text when narrow. */
-export function Row({ title, description, extra, children, index }: { title: ReactNode; description?: ReactNode; extra?: ReactNode; children?: ReactNode; index?: number }) {
-  return <Card size="compact" index={index} className="flex-wrap gap-y-0">
+/** A row: its text takes the room it needs and its controls sit at the right, wrapping under the text when narrow.
+ * `marked`: the one the address names (`?item=`), as `ItemList` marks its open row. */
+export function Row({ title, description, extra, children, index, marked = false }: { title: ReactNode; description?: ReactNode; extra?: ReactNode; children?: ReactNode; index?: number; marked?: boolean }) {
+  return <Card size="compact" index={index} data-open={marked || undefined} className={`flex-wrap gap-y-0 ${marked ? 'bg-hover shadow-[inset_2px_0_0_var(--foreground)]' : ''}`}>
     <CardHeader className="min-w-0 basis-64 grow break-words [overflow-wrap:anywhere]"><CardTitle>{title}</CardTitle>{description ? <CardDescription>{description}</CardDescription> : null}{extra}</CardHeader>
     {children ? <CardFooter className="flex-wrap justify-end gap-2 py-1.5 max-md:ml-0 max-md:w-full max-md:justify-start max-md:pb-2.5 max-md:pt-0">{children}</CardFooter> : null}
   </Card>;

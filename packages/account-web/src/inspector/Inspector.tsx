@@ -74,8 +74,8 @@ export interface InspectorProps {
   onSetRelations?: OverviewViewProps['onSetRelations'];
   /** The Environment tab; `openAgentSetup` switches to the Agent setup tab, `openBrowser` to the Browser tab. */
   environment?: (openAgentSetup: () => void, openBrowser: () => void) => ReactNode;
-  /** The Browser tab: this workspace's browsers; `openEnvironment` switches to the Environment tab, where sites are approved. */
-  browser?: (openEnvironment: () => void) => ReactNode;
+  /** The Browser tab: this workspace's browsers. */
+  browser?: () => ReactNode;
   /** Browsers of this workspace with open tabs, shown on the Browser tab's label when there are any. */
   browserCount?: number;
   repositoryEntries: readonly RepositoryTreeEntry[];
@@ -596,7 +596,7 @@ export function Inspector(props: InspectorProps) {
     switch (id) {
       case 'overview': return props.scope ? <OverviewView scope={props.scope} workspaces={props.workspaces} onSelectWorkspace={props.onSelectWorkspace} onSetRelations={props.onSetRelations} /> : null;
       case 'environment': return props.environment?.(() => selectSurface('agents'), () => selectSurface('browser')) ?? <Padded><EmptyState icon={ic(Tool02, 22)} title="Workspace setup unavailable" description="This machine does not expose the workspace environment contract." /></Padded>;
-      case 'browser': return fileWorkbench('browser', props.browser?.(() => selectSurface('environment')) ?? <Padded><EmptyState icon={ic(Globe01, 22)} title="Browsers unavailable" description="This view has no workspace browsers to show." /></Padded>);
+      case 'browser': return fileWorkbench('browser', props.browser?.() ?? <Padded><EmptyState icon={ic(Globe01, 22)} title="Browsers unavailable" description="This view has no workspace browsers to show." /></Padded>);
       case 'goal': return goalSurface();
       case 'agents': return null;
       case 'subagents': return <SubagentsSurface subagents={props.subagents} onStop={props.onStopSubagent} renderTranscript={props.renderSubagentTranscript} />;

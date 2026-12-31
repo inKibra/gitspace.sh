@@ -130,6 +130,8 @@ import {
   ProjectMcpGrantViewCodec,
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
+import { BROWSER_SITE_LEVELS } from '@gitspace/protocol-environment/browser-site-level';
+import { OwnSitesChangeCodec, OwnSitesCodec, ProjectSitesCodec, SITE_ANSWERS } from './browser-sites.js';
 import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { JoiningChangeCodec, JoiningCodec, NewcomerCodec, OnboardingCodec, PlanChangeCodec } from './onboarding.js';
 import { SquareChangeCodec, SquareCodec } from './square.js';
@@ -649,11 +651,8 @@ export const WorkspaceEnvironmentViewCodec = wire.object({
   /** The project's Environment replaced the repository's lifecycle scripts for this workspace: only checks and
    * machine/prepare from its machine profiles run. False while the workspace holds resources cloud/provision recorded. */
   lifecycleRetired: wire.boolean,
-  browserSites: wire.array(wire.union([
-    wire.object({ pattern: wire.string, state: wire.literal('approved'), hash: wire.string, level: wire.enum(['read', 'interact', 'full']) }),
-    wire.object({ pattern: wire.string, state: wire.literal('needs-approval'), hash: wire.string }),
-    wire.object({ pattern: wire.string, state: wire.literal('uncommitted') }),
-  ])),
+  /** What the workspace's agents may open in a Chrome: what its project allows, and the workspace's own exceptions. */
+  browserSites: wire.array(wire.object({ pattern: wire.string, state: wire.literal('approved'), hash: wire.string, level: wire.enum(['read', 'interact', 'full']) })),
   runs: wire.array(LifecycleRunCodec),
   lifecycle: LifecycleStateCodec,
 });
@@ -1250,6 +1249,26 @@ export const getFirstStepsContract = gitspaceRpc.procedure().input(wire.object({
 /** Changes the caller's own list and answers it as it is then. */
 export const setFirstStepsContract = gitspaceRpc.procedure().input(FirstStepsChangeCodec)
   .output(wire.nullable(FirstStepsCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+
+const siteErrors = { OperationFailed: rpcErrors.operationFailed };
+const projectSite = { projectId: wire.string, pattern: wire.string };
+/** The sites a project allows, and those that wait for a Lead. */
+export const getProjectSitesContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string })).output(ProjectSitesCodec).errors(siteErrors).query();
+/** Adds a site or changes one: allowed at once by a caller who may (`mayAllow`), proposed by anybody else, who changes
+ * none that is there. */
+export const putProjectSiteContract = gitspaceRpc.procedure().input(wire.object({ ...projectSite, level: wire.enum(BROWSER_SITE_LEVELS), app: wire.boolean })).output(ProjectSitesCodec).errors(siteErrors).mutation();
+/** Allows or declines a proposed site. Agents that asked for it hear of it. */
+export const decideProjectSiteContract = gitspaceRpc.procedure().input(wire.object({ ...projectSite, allow: wire.boolean })).output(ProjectSitesCodec).errors(siteErrors).mutation();
+/** Takes a site off the project's list, or withdraws the caller's own proposal. It stays on people's own lists. */
+export const removeProjectSiteContract = gitspaceRpc.procedure().input(wire.object(projectSite)).output(ProjectSitesCodec).errors(siteErrors).mutation();
+/** The caller's answer to an agent that needs a site in their Chrome (`SiteAnswer`); `level`: at which level a caller who
+ * allows sites allows it. The lists change with the caller's rights before the agent hears the answer. */
+export const answerSiteQuestionContract = gitspaceRpc.procedure()
+  .input(wire.object({ projectId: wire.string, workspaceId: wire.string, questionId: wire.string, answer: wire.enum(SITE_ANSWERS), level: wire.enum(BROWSER_SITE_LEVELS) }))
+  .output(wire.object({})).errors(siteErrors).mutation();
+/** The caller's own list. */
+export const getOwnSitesContract = gitspaceRpc.procedure().input(wire.object({})).output(OwnSitesCodec).errors(siteErrors).query();
+export const changeOwnSitesContract = gitspaceRpc.procedure().input(OwnSitesChangeCodec).output(OwnSitesCodec).errors(siteErrors).mutation();
 
 /** The caller's square; a bot has none. */
 export const getSquareContract = gitspaceRpc.procedure().input(wire.object({}))
@@ -5400,6 +5419,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     steps: { get: getFirstStepsContract, set: setFirstStepsContract },
     square: { get: getSquareContract, set: setSquareContract },
     joining: { get: getJoiningContract, set: setJoiningContract },
+    sites: { get: getOwnSitesContract, change: changeOwnSitesContract },
   },
   inference: {
     list: inferenceListContract, create: inferenceCreateContract, update: inferenceUpdateContract, delete: inferenceDeleteContract, assign: inferenceAssignContract,
@@ -5447,7 +5467,10 @@ export const gitspaceContract = gitspaceRpc.contract({
   board: boardContract,
   waitFor: waitForContract,
   needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract, workspaces: readWorkspaceWaitsContract, putOff: putOffWorkspaceContract },
-  projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract, followGitHub: followGitHubRoleContract } },
+  projects: {
+    members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract, followGitHub: followGitHubRoleContract },
+    sites: { get: getProjectSitesContract, put: putProjectSiteContract, decide: decideProjectSiteContract, remove: removeProjectSiteContract, answer: answerSiteQuestionContract },
+  },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
   team: {
     onboarding: { get: getOnboardingContract, set: setOnboardingContract, people: listNewcomersContract, remind: remindNewcomerContract },

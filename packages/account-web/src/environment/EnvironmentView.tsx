@@ -1,14 +1,15 @@
 import { Badge, Button, Card, CardContent, CardDescription, CardGroup, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownContent, DropdownMenu, DropdownTrigger, InputField, InputGroup, MenuItem, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, Tooltip } from '@gitspace/ui';
 import { DotsHorizontal, FileCode02, Key01, Play, Plus, RefreshCw01, Terminal, XClose } from '@untitledui/icons';
 import { Fragment, useState, type ReactNode } from 'react';
-import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema, type LifecycleRunPhase } from '@gitspace/protocol-environment';
+import type { LifecycleRunPhase } from '@gitspace/protocol-environment';
 import type { WorkspaceStatusColor } from '@gitspace/protocol-workspace';
 import { Refusal } from '../AppSidebar.js';
+import { SITE_LEVEL_LABEL } from '../browser-sites.js';
 import { StatusDot } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { OutOfStepNotice } from '../OutOfStep.js';
 import type { RuntimeOnlyHereFiles } from '@gitspace/protocol-runtime';
-import { BROWSER_SITE_LEVEL_LABEL, STEP_LABEL } from './lifecycle.js';
+import { STEP_LABEL } from './lifecycle.js';
 import type { EnvironmentMachine, EnvironmentScript, EnvironmentStep, EnvironmentViewProps, ScriptRun } from './types.js';
 
 const TerminalIcon = glyph(Terminal);
@@ -171,7 +172,8 @@ export function EnvironmentView(props: EnvironmentViewProps) {
   const [editing, setEditing] = useState<{ name: string; value: string } | null>(null);
   const [retiring, setRetiring] = useState(false);
   const setupMachine = model.machines.find(machine => machine.id === model.setupMachineId) ?? null;
-  const approvals = model.steps.flatMap(step => step.scripts).filter(script => !script.profile && !script.approval.approved).length + model.browserSites.filter(site => site.state === 'needs-approval').length + model.signedCallers.filter(entry => !entry.approved).length;
+  const approvals = model.steps.flatMap(step => step.scripts).filter(script => !script.profile && !script.approval.approved).length + model.signedCallers.filter(entry => !entry.approved).length;
+  const projectSites = model.browserSites.filter(site => !site.exception), exceptions = model.browserSites.filter(site => site.exception);
   const ready = model.machines.filter(machine => machine.ready).length;
   const outOfStep = model.machines.filter(machine => machine.sync.outOfStep !== null).length;
   const scriptActions = { onApprove: props.onApprove, onRevoke: props.onRevoke, onOpenScript: props.onOpenScript, onOpenLog: props.onOpenLog, onRunPhase: props.onRunPhase };
@@ -244,20 +246,19 @@ export function EnvironmentView(props: EnvironmentViewProps) {
             <span className="flex flex-col"><span className="text-caption font-medium">Browser</span><span className="text-caption tabular-nums text-muted-foreground">{!props.browser ? 'Your Chromes and the cloud browser, with their tabs.' : props.browser.open ? `${props.browser.open} ${props.browser.open === 1 ? 'browser' : 'browsers'}${props.browser.running ? `, ${props.browser.running} running` : ''}` : 'No open tabs'}</span></span>
             <Button variant="ghost" size="compact" onClick={props.onOpenBrowser}>Open Browser</Button>
           </div> : null}
-          {model.browserSites.length ? <div aria-label="Setup step Browser access" className="flex flex-col">
-            <span className="flex min-h-10 items-center text-caption font-medium">Browser access</span>
-            <ul className="flex flex-col">{model.browserSites.map(site => <li key={site.pattern} aria-label={`Site ${site.pattern}`} className="flex min-h-10 flex-wrap items-center gap-2 text-caption">
-              <StatusDot color={site.state === 'approved' ? 'green' : site.state === 'needs-approval' ? 'orange' : 'dim'} /><code className="min-w-0 flex-1 break-all font-mono">{site.pattern}</code>
-              {site.state === 'approved' ? <>
-                <select aria-label={`Level for ${site.pattern}`} className="min-h-10 rounded-md bg-surface-3 px-3 text-caption" value={site.level} disabled={busy} onChange={event => props.onBrowserLevel(site.hash, BrowserSiteLevelSchema.parse(event.target.value))}>
-                  {BROWSER_SITE_LEVELS.map(level => <option key={level} value={level}>{BROWSER_SITE_LEVEL_LABEL[level]}</option>)}
-                </select>
-                <Button variant="ghost" size="compact" disabled={busy} onClick={() => props.onRevoke(site.hash)}>Revoke</Button>
-              </> : site.state === 'needs-approval'
-                ? <><Badge size="compact" color="amber">Needs approval</Badge><Button variant="secondary" size="compact" disabled={busy} onClick={() => props.onApprove(site.hash)}>Review & approve</Button></>
-                : <span className="text-muted-foreground">In your working copy, not committed — commit to approve</span>}
-            </li>)}</ul>
-          </div> : null}
+          <div aria-label="Setup step Browser access" className="flex flex-col">
+            <div className="flex min-h-10 flex-wrap items-center justify-between gap-2"><span className="text-caption font-medium">Browser access</span><Button variant="ghost" size="compact" onClick={props.onOpenSites}>Change in Project settings</Button></div>
+            {projectSites.length ? <ul aria-label="Allowed by the project" className="flex flex-col">{projectSites.map(site => <li key={site.pattern} className="flex min-h-10 flex-wrap items-center gap-2 text-caption">
+              <StatusDot color="green" /><code className="min-w-0 flex-1 break-all font-mono">{site.pattern}</code><span className="text-muted-foreground">{SITE_LEVEL_LABEL[site.level]}</span>
+            </li>)}</ul> : <p className="text-caption text-muted-foreground">{model.project} allows no sites in a Chrome yet.</p>}
+            {exceptions.length ? <>
+              <span className="pt-2 text-caption text-muted-foreground">Approved for this workspace only</span>
+              <ul aria-label="Approved for this workspace only" className="flex flex-col">{exceptions.map(site => <li key={site.pattern} className="flex min-h-10 flex-wrap items-center gap-2 text-caption">
+                <StatusDot color="green" /><code className="min-w-0 flex-1 break-all font-mono">{site.pattern}</code><span className="text-muted-foreground">{SITE_LEVEL_LABEL[site.level]}</span>
+                <Button variant="ghost" size="compact" aria-label={`Revoke ${site.pattern}`} disabled={busy} onClick={() => props.onRevokeSite(site.hash)}>Revoke</Button>
+              </li>)}</ul>
+            </> : null}
+          </div>
           {model.signedCallers.length ? <div aria-label="Setup step Signed callers" className="flex flex-col">
             <span className="flex min-h-10 items-center text-caption font-medium">Signed callers</span>
             <ul className="flex flex-col">{model.signedCallers.map(entry => <li key={entry.id} className="flex min-h-10 flex-wrap items-center gap-2 text-caption">

@@ -116,12 +116,13 @@ const FORMER_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'p
 const PARTS_OF_PROFILE: Readonly<Record<string, string>> = { git: 'git', slack: 'slack' };
 
 /** A project's own settings pages, in the order its nav lists them. `/settings?project=<id>&page=<id>` opens one. */
-export const PROJECT_SETTINGS_PAGE_IDS = ['repositories', 'inference', 'contacts', 'environment', 'automations'] as const;
+export const PROJECT_SETTINGS_PAGE_IDS = ['repositories', 'inference', 'contacts', 'sites', 'environment', 'automations'] as const;
 export type ProjectSettingsPageId = (typeof PROJECT_SETTINGS_PAGE_IDS)[number];
 export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string> = {
   repositories: 'Repositories',
   inference: 'Inference',
   contacts: 'Contacts',
+  sites: 'Sites',
   environment: 'Environment',
   automations: 'Automations',
 };
@@ -378,6 +379,16 @@ export function automationsUrl(projectId: string | null, runId: string | null = 
   else url.searchParams.delete(AUTOMATIONS_PROJECT_PARAM);
   if (runId) url.searchParams.set(AUTOMATIONS_RUN_PARAM, runId);
   else url.searchParams.delete(AUTOMATIONS_RUN_PARAM);
+  return url;
+}
+
+/** The part of Your browsers that lists the viewer's own sites (`SETTINGS_PART_PARAM`). */
+export const OWN_SITES_PART = 'sites';
+/** Your browsers, on the viewer's own sites. */
+export function ownSitesUrl(): URL {
+  const url = settingsForUrl('my-browsers', null);
+  url.searchParams.delete(SETTINGS_ITEM_PARAM);
+  url.searchParams.set(SETTINGS_PART_PARAM, OWN_SITES_PART);
   return url;
 }
 

@@ -1232,9 +1232,9 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     }
     const question = questionCards?.questions.find((item) => item.id === linkedQuestion);
     if (!question || !transcript || !transcriptReady) return;
-    // An ask or plan card names its question; a take-over, lifecycle approval, secure input or MCP request card is its
-    // call's.
-    const callId = question.takeover?.callId ?? question.lifecycle?.callId ?? question.secureInput?.callId ?? question.mcpElicitation?.callId;
+    // An ask or plan card names its question; a take-over, site, lifecycle approval, secure input or MCP request card is
+    // its call's.
+    const callId = question.takeover?.callId ?? question.site?.callId ?? question.lifecycle?.callId ?? question.secureInput?.callId ?? question.mcpElicitation?.callId;
     const row = transcript.rows.find(({ item }) => item.type === 'ask' ? item.questionId === question.id : item.type === 'tool-call' && item.toolCallId === callId);
     if (!row) return;
     shownQuestion.current = linkedQuestion;

@@ -2,14 +2,18 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { OwnSites, OwnSitesChange } from '@gitspace/protocol/browser-sites';
 import type { RuntimeAccountBrowserRelayStatus, RuntimeProjectBrowserSettings } from '@gitspace/protocol-runtime';
 import { accountBrowserStatus, confirmAccountBrowser, pairAccountBrowser, projectBrowserSettings, setDefaultAccountBrowser, unpairAccountBrowser, updateAccountBrowser, updateProjectBrowserSettings } from '../browser-relay-client.js';
 import { BrowsersPage } from './browsers.js';
+import { ProjectSiteOffer } from './site-offer.js';
 
 vi.mock('../browser-relay-client.js', () => ({
   accountBrowserStatus: vi.fn(), pairAccountBrowser: vi.fn(), confirmAccountBrowser: vi.fn(), updateAccountBrowser: vi.fn(), setDefaultAccountBrowser: vi.fn(), unpairAccountBrowser: vi.fn(),
   projectBrowserSettings: vi.fn(), updateProjectBrowserSettings: vi.fn(), downloadAccountBrowserExtension: vi.fn(),
 }));
+const ownSites = vi.hoisted(() => ({ get: vi.fn(), change: vi.fn() }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { settings: { sites: ownSites } } }));
 
 const work = '00000000-0000-4000-8000-000000000001';
 const fresh = '00000000-0000-4000-8000-000000000002';
@@ -23,11 +27,12 @@ const status = (pairings: RuntimeAccountBrowserRelayStatus['pairings'], cloudWor
 const projectBrowser = (pairingId: string, name: string, change: Partial<ProjectBrowser> = {}): ProjectBrowser => ({ pairingId, name, note: '', generation: 1, connected: true, approved: false, takeover: false, powers: [], powersSupported: true, secureInput: false, owner: brad, yours: true, canApprove: true, unavailable: null, ...change });
 let relay: RuntimeAccountBrowserRelayStatus;
 let settings: Record<string, RuntimeProjectBrowserSettings>;
+let own: OwnSites;
 let root: Root;
 let container: HTMLDivElement;
 let animationDescriptor: PropertyDescriptor | undefined;
 
-/** The page at its address with `query`: `pair`, `manage`, `item` or `for`. */
+/** The page at its address with `query`: `pair`, `manage`, `item`, `for` or `part`. */
 async function render(query = '', whose: 'team' | 'yours' = 'yours') {
   window.history.replaceState(null, '', `/settings?page=${whose === 'team' ? 'browsers' : 'my-browsers'}${query ? `&${query}` : ''}`);
   await act(async () => root.render(<BrowsersPage whose={whose} projects={projects} heading={{ kicker: 'You', title: 'Browsers' }} />));
@@ -66,6 +71,20 @@ beforeEach(() => {
     alpha: { projectId: 'alpha', revision: 3, defaultPairingId: null, browsers: [projectBrowser(work, 'Work Chrome')] },
     beta: { projectId: 'beta', revision: 5, defaultPairingId: null, browsers: [projectBrowser(work, 'Work Chrome')] },
   };
+  own = { sites: [{ pattern: 'staging.example', projects: ['Alpha'] }, { pattern: 'recipes.example', projects: [] }], projects: [
+    { id: 'alpha', name: 'Alpha', always: false, offer: true, missing: ['orders.example', 'maps.example'].map((pattern) => ({ pattern, level: 'read' as const, app: false, by: 'Mina', proposed: false })) },
+    { id: 'beta', name: 'Beta', always: true, offer: false, missing: [] },
+  ] };
+  ownSites.get.mockImplementation(async () => ({ status: 'ok', value: own }));
+  // The list as the account keeps it, far enough for these tests.
+  ownSites.change.mockImplementation(async (change: OwnSitesChange) => {
+    if (change.kind === 'remove') own = { ...own, sites: own.sites.filter(({ pattern }) => pattern !== change.pattern) };
+    if (change.kind === 'add') own = {
+      sites: [...own.sites, ...change.patterns.map((pattern) => ({ pattern, projects: [] }))],
+      projects: own.projects.map((project) => ({ ...project, ...(change.project?.id === project.id ? { always: change.project.always, offer: false } : {}), missing: project.missing.filter(({ pattern }) => !change.patterns.includes(pattern)) })),
+    };
+    return { status: 'ok', value: own };
+  });
   vi.mocked(accountBrowserStatus).mockImplementation(async () => relay);
   vi.mocked(projectBrowserSettings).mockImplementation(async projectId => settings[projectId]!);
   vi.mocked(updateProjectBrowserSettings).mockImplementation(async (projectId, revision, preferences) => {
@@ -101,6 +120,70 @@ it('lists what the viewer sees: an Owner’s own page theirs only, the team’s 
   // A team Chrome that is on in none of their projects sits below the rest.
   expect(rows()).toEqual(['Work Chrome', 'Cloud browser', 'Office Chrome']);
   expect(container.querySelector('[data-list-group="Off in your projects"]')).not.toBeNull();
+});
+
+const tabs = () => [...container.querySelectorAll('[aria-label="Your browsers"] [role="tab"]')];
+const listed = () => [...container.querySelectorAll('section [aria-label="Your sites"] button')].map((entry) => entry.getAttribute('aria-label')?.replace('Remove ', ''));
+
+it('keeps the viewer’s sites on a tab with its own address, which the team’s page has not', async () => {
+  await render();
+  expect(tabs().map((tab) => tab.textContent)).toEqual(['Chromes · 1', 'Sites · 2'].map((label) => expect.stringContaining(label)));
+  await act(async () => tabs()[1]?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  expect(new URLSearchParams(window.location.search).get('part')).toBe('sites');
+  expect(listed()).toEqual(['staging.example', 'recipes.example']);
+  expect(rows()).toEqual([]);
+  await render('part=sites', 'team');
+  expect(tabs()).toEqual([]);
+  expect(rows()).toContain('Cloud browser');
+});
+
+it('adds an address as its host, refuses what is no site, and puts a removed site back with Undo', async () => {
+  await render('part=sites');
+  await type('Site', 'https://shop.example/cart?x=1');
+  await act(async () => button('Add site').click());
+  expect(ownSites.change).toHaveBeenLastCalledWith({ kind: 'add', patterns: ['shop.example'], project: null });
+  ownSites.change.mockClear();
+  await type('Site', 'not a site');
+  await act(async () => button('Add site').click());
+  expect(ownSites.change).not.toHaveBeenCalled();
+  expect(container.querySelector('form [role="alert"]')?.textContent).toBe('Write a site as example.com or *.example.com');
+  await act(async () => byLabel('Remove staging.example').click());
+  expect(listed()).toEqual(['recipes.example', 'shop.example']);
+  await act(async () => button('Undo').click());
+  expect(listed()).toContain('staging.example');
+});
+
+it('offers what a project allows and the viewer’s list lacks: all of it, or only what they choose', async () => {
+  await render('part=sites');
+  await act(async () => button('Choose…').click());
+  await act(async () => document.body.querySelector<HTMLElement>('[role="dialog"] [role="checkbox"][aria-label="maps.example"]')?.click());
+  await act(async () => button('Add 1 site').click());
+  expect(ownSites.change).toHaveBeenLastCalledWith({ kind: 'add', patterns: ['orders.example'], project: { id: 'alpha', always: true } });
+  await act(async () => button('Done').click());
+  expect(container.textContent).toContain('Alpha allows a site you don’t.');
+  await act(async () => button('Add it').click());
+  expect(ownSites.change).toHaveBeenLastCalledWith({ kind: 'add', patterns: ['maps.example'], project: { id: 'alpha', always: true } });
+  expect(container.textContent).not.toContain('you don’t.');
+});
+
+it('opens a project’s offer from its row in Needs you, adding nothing by itself', async () => {
+  await render('part=sites&item=alpha&do=sites');
+  expect(document.body.querySelector('[data-flow="site-offer"]')?.textContent).toContain('Alpha');
+  expect(new URLSearchParams(window.location.search).has('do')).toBe(false);
+  expect(ownSites.change).not.toHaveBeenCalled();
+});
+
+it('offers a project’s sites by itself once, and only to somebody with a Chrome of their own', async () => {
+  relay = status([teamChrome(false)]);
+  await act(async () => root.render(<ProjectSiteOffer key="first" projectId="alpha" />));
+  expect(document.body.querySelector('[data-flow="site-offer"]')).toBeNull();
+  relay = status([confirmed(work, 'Work Chrome')]);
+  await act(async () => root.render(<ProjectSiteOffer key="second" projectId="alpha" />));
+  expect(document.body.querySelector('[data-flow="site-offer"]')?.textContent).toContain('Let agents open its sites in your Chrome?');
+  await act(async () => button('Not now').click());
+  expect(ownSites.change).toHaveBeenLastCalledWith({ kind: 'later', projectId: 'alpha' });
+  await act(async () => root.render(<ProjectSiteOffer key="third" projectId="alpha" />));
+  expect(document.body.querySelector('[data-flow="site-offer"]')).toBeNull();
 });
 
 it('discards a Chrome nobody checked only once asked, never showing what it says of itself', async () => {

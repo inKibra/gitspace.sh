@@ -116,6 +116,20 @@ it('says nothing about the repository’s old environment directory', async () =
   expect(document.body.textContent).not.toContain('.gitspace');
 });
 
+it('leaves the sites to their own page and keeps the origins the current revision has', async () => {
+  await render('save');
+  expect(document.body.textContent).toContain('Project settings › Sites');
+  expect(document.body.textContent).not.toContain('app.crumb.test');
+  rpc.save.mockResolvedValue(ok(viewOf([revision(3, 'saved', TWO), ...history.revisions])));
+  await click('Edit');
+  expect([...document.body.querySelectorAll('label')].some((label) => label.textContent?.includes('origins'))).toBe(false);
+  await type('PATH entries', 'node_modules/.bin');
+  await click('Next');
+  await type('What changed', 'Local binaries');
+  await click('Save');
+  expect(rpc.save).toHaveBeenCalledWith(expect.objectContaining({ snapshot: expect.objectContaining({ browser: { origins: ['app.crumb.test'] } }) }));
+});
+
 it('refuses a secret value in the Instructions, then saves against the current revision', async () => {
   await render('save');
   rpc.save.mockResolvedValue(ok(viewOf([revision(3, 'saved', TWO), ...history.revisions])));
@@ -125,14 +139,13 @@ it('refuses a secret value in the Instructions, then saves against the current r
   await click('Next');
   expect(alert()).toContain('Line 4 looks like a secret value');
   await type('How to work on this project', `${TWO.instructions}\n- Use DATABASE_URL`);
-  await type('Browser origins', 'app.crumb.test\n*.crumb.dev');
   await click('Next');
-  expect(diffLines('added')).toEqual(['+ - Use DATABASE_URL', '+ Browser origin: *.crumb.dev']);
+  expect(diffLines('added')).toEqual(['+ - Use DATABASE_URL']);
   await click('Save');
   expect(document.body.textContent).toContain('Say what changed, in a line');
   await type('What changed', 'Name the database secret');
   await click('Save');
-  expect(rpc.save).toHaveBeenCalledWith({ projectId: 'crumb', expected: 2, summary: 'Name the database secret', snapshot: { ...TWO, instructions: `${TWO.instructions}\n- Use DATABASE_URL`, browser: { origins: ['app.crumb.test', '*.crumb.dev'] }, variants: {} } });
+  expect(rpc.save).toHaveBeenCalledWith({ projectId: 'crumb', expected: 2, summary: 'Name the database secret', snapshot: { ...TWO, instructions: `${TWO.instructions}\n- Use DATABASE_URL`, variants: {} } });
   expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('Revision 3 is current');
 });
 

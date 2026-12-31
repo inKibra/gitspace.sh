@@ -90,6 +90,7 @@ import { SynchronizationProvider, useAccountDirectorySnapshot, useAccountSetting
 import { liveNotices, useLiveChanges } from './live-notices.js';
 import { PeoplePage, PersonPage, type PersonProjectRole, type PlaceName } from './PeoplePage.js';
 import { RevokeCredentialDialog, type RevokeTarget } from './settings/team-flows.js';
+import { ProjectSiteOffer } from './settings/site-offer.js';
 import { refusalOf } from './settings/team-kit.js';
 import { accountLiveKey, workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { ProjectGraphsContext, useProjectGraphs } from './sidebar/project-graph.js';
@@ -352,7 +353,7 @@ export function LiveInspector({
     scope={scope}
     workspaces={workspaces}
     environment={(openAgentSetup, openBrowser) => <LiveEnvironment projectId={projectId} projectName={scope?.projectName ?? projectId} workspaceName={scope?.name ?? spaceId} spaceId={spaceId} workspace={spaceId !== projectId} onAskAgent={onAskAgent} onOpenAgent={() => selectInspection(projectId, spaceId !== projectId ? spaceId : null)} onOpenAgentSetup={openAgentSetup} browser={browsersActive} onOpenBrowser={openBrowser} runtimeContext={runtimeContext} />}
-    browser={openEnvironment => <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full"><RuntimeBrowserTab key={`${runtimeContext.snapshot.projectId}:${runtimeContext.snapshot.workspaceId}`} snapshot={runtimeContext.snapshot} projectName={scope?.projectName ?? projectId} browsers={browsers} machines={(serviceMachineValues ?? []).map(machine => ({ id: machine.id, label: machine.label }))} onOpenEnvironment={openEnvironment} onCompose={runtimeContext.onCompose} /></ScrollArea>}
+    browser={() => <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full"><RuntimeBrowserTab key={`${runtimeContext.snapshot.projectId}:${runtimeContext.snapshot.workspaceId}`} snapshot={runtimeContext.snapshot} projectName={scope?.projectName ?? projectId} browsers={browsers} machines={(serviceMachineValues ?? []).map(machine => ({ id: machine.id, label: machine.label }))} onCompose={runtimeContext.onCompose} /></ScrollArea>}
     renderLive={(view, frame) => <LiveViewPane view={view} frame={frame} snapshot={runtimeContext.snapshot} browsers={browsers} />}
     browserCount={browsersActive?.open}
     onSelectWorkspace={onSelectWorkspace}
@@ -1744,7 +1745,8 @@ function AccountProductRoute() {
           : <GitSpaceProduct />;
   // Any other newer release waits beside the person's name, or loads while nobody looks.
   useToasts([unreadable ? { key: 'app-updated', tone: 'info', persistent: true, message: 'GitSpace was updated. Reload to load the new version.', action: { label: 'Reload', onClick: () => window.location.reload() } } : null]);
-  return page;
+  const openProject = route === 'agent' && settings?.onboardingComplete === true ? location.searchParams.get('project') : null;
+  return <>{page}{openProject ? <ProjectSiteOffer key={openProject} projectId={openProject} /> : null}</>;
 }
 
 

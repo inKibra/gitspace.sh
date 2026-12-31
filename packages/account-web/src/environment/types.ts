@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { BrowserSiteLevel, BrowserSiteView, LifecycleRunPhase } from '@gitspace/protocol-environment';
+import type { BrowserSiteLevel, LifecycleRunPhase } from '@gitspace/protocol-environment';
 import type { WorkspaceStatusColor } from '@gitspace/protocol-workspace';
 import type { BrowserActivity } from '../RuntimeBrowserTab.js';
 import type { MachineStatus } from '../workspace-status.js';
@@ -69,9 +69,8 @@ export interface EnvironmentViewModel {
   /** The machine whose results the Setup section shows and whose runs it starts. */
   setupMachineId: string | null;
   steps: readonly EnvironmentStep[];
-  /** The workspace's browser sites: committed ones are approved or need approval; one only the working copy declares
-   * is uncommitted and cannot be approved until it is committed. */
-  browserSites: readonly BrowserSiteView[];
+  /** The sites agents may open in a Chrome here. `exception`: approved for this workspace alone; else the project's. */
+  browserSites: readonly { pattern: string; level: BrowserSiteLevel; hash: string; exception: boolean }[];
   /** The routes open to signed callers, from `source` (the project's current revision's Signed callers, or with no
    * revision `.gitspace/services.json`): approved like a script, never run. */
   signedCallers: readonly { id: string; label: string; source: string; approved: boolean }[];
@@ -104,8 +103,10 @@ export interface EnvironmentViewProps {
   onRunPhase(machineId: string, phase: LifecycleRunPhase, options?: { rerun?: boolean; interactive?: boolean; retire?: boolean }): void;
   onApprove(targetId: string): void;
   onRevoke(targetId: string): void;
-  /** Sets an approved browser site to read, interact or full. */
-  onBrowserLevel(hash: string, level: BrowserSiteLevel): void;
+  /** Takes back what was approved for this workspace alone. */
+  onRevokeSite(hash: string): void;
+  /** Opens Project settings › Sites. */
+  onOpenSites(): void;
   onOpenScript(scriptId: string): void;
   onOpenLog(runId: string, script: { id: string; label: string }): void;
   onCancelRun(runId: string): void;

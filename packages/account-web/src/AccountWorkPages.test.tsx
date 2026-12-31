@@ -535,7 +535,7 @@ it('opens a project\'s settings page from its Settings on the Projects page', as
 it('lists the project\'s settings pages beside the page the address names, each its own component', async () => {
   rpc.repositoryAccess.mockResolvedValue(reach('https://github.com/acme/alpha.git'));
   await settings('alpha', 'repositories', projects);
-  expect([...document.body.querySelectorAll('[data-settings-nav]')].map((item) => item.textContent)).toEqual(['Repositories', 'Inference', 'Contacts', 'Environment', 'Automations']);
+  expect([...document.body.querySelectorAll('[data-settings-nav]')].map((item) => item.textContent)).toEqual(['Repositories', 'Inference', 'Contacts', 'Sites', 'Environment', 'Automations']);
   expect(document.body.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('repositories');
   expect(document.body.querySelector('[data-settings-nav="contacts"]')?.getAttribute('href')).toBe('/settings?project=alpha&page=contacts');
   expect(document.body.querySelector('[data-back]')?.textContent).toBe('Back to Alpha');

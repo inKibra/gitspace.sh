@@ -5,6 +5,7 @@ import { GitLfsRestoredSchema } from '@gitspace/protocol-workspace';
 import { RuntimeGitCheckpointSchema } from './git-checkpoint.js';
 import { RuntimeTakeoverQuestionSchema } from './browser-takeover.js';
 import { RuntimeSecureInputQuestionSchema } from './secure-input.js';
+import { RuntimeSiteQuestionSchema } from './site-question.js';
 import { RuntimeMcpHandoffSchema, RuntimeMcpElicitationQuestionSchema } from './mcp-elicitation.js';
 import { RuntimeLifecycleApprovalQuestionSchema } from './lifecycle-approval.js';
 import { askAnswererSchema } from '@gitspace/blocks';
@@ -157,7 +158,7 @@ export function scriptQuestionId(scriptId: string, n: number): string {
 /** A question for the person. Asking it ends the asking agent's turn; its answer, or its dismissal, is that
  * conversation's next input. `askedAt` is absent on questions asked before it was recorded; `answeredAt` on ones
  * answered before it was. `answeredBy`: the project agent or the workspace's stack head answered in the person's place. */
-export const RuntimeQuestionSchema = z.object({ id: z.string(), conversationId: z.string(), kind: z.enum(['ask', 'approval', 'takeover', 'lifecycle-approval', 'secure-input', 'mcp-elicitation', 'script-approval']), prompt: z.string(), choices: z.array(z.string()), answer: RuntimeJsonSchema.nullable(), askedAt: z.iso.datetime().optional(), answeredAt: z.iso.datetime().optional(), answeredBy: askAnswererSchema.optional(), closed: RuntimeQuestionClosedSchema.optional(), tool: RuntimeQuestionToolSchema.optional(), takeover: RuntimeTakeoverQuestionSchema.optional(), lifecycle: RuntimeLifecycleApprovalQuestionSchema.optional(), secureInput: RuntimeSecureInputQuestionSchema.optional(), mcpElicitation: RuntimeMcpElicitationQuestionSchema.optional(), script: RuntimeScriptApprovalQuestionSchema.optional() });
+export const RuntimeQuestionSchema = z.object({ id: z.string(), conversationId: z.string(), kind: z.enum(['ask', 'approval', 'takeover', 'lifecycle-approval', 'secure-input', 'mcp-elicitation', 'script-approval']), prompt: z.string(), choices: z.array(z.string()), answer: RuntimeJsonSchema.nullable(), askedAt: z.iso.datetime().optional(), answeredAt: z.iso.datetime().optional(), answeredBy: askAnswererSchema.optional(), closed: RuntimeQuestionClosedSchema.optional(), tool: RuntimeQuestionToolSchema.optional(), takeover: RuntimeTakeoverQuestionSchema.optional(), lifecycle: RuntimeLifecycleApprovalQuestionSchema.optional(), secureInput: RuntimeSecureInputQuestionSchema.optional(), mcpElicitation: RuntimeMcpElicitationQuestionSchema.optional(), script: RuntimeScriptApprovalQuestionSchema.optional(), site: RuntimeSiteQuestionSchema.optional() });
 export type RuntimeQuestion = z.infer<typeof RuntimeQuestionSchema>;
 /** `open` until answered or closed; only an open question waits on a person, and only an open one takes an answer. */
 export function questionState(question: Pick<RuntimeQuestion, 'answer' | 'closed'>): 'open' | 'answered' | 'closed' {

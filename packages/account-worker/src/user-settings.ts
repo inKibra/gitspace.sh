@@ -19,6 +19,7 @@ import {
   type UserSettings,
   type UserSettingsUpdate,
 } from '@gitspace/protocol';
+import type { OwnSitesChange } from '@gitspace/protocol/browser-sites';
 import { changedPlan, readPlan, type JoiningChange, type Plan, type PlanChange, type PlanEntry } from '@gitspace/protocol/onboarding';
 import type { SquareChange } from '@gitspace/protocol/square';
 import { z } from 'zod';
@@ -28,6 +29,8 @@ import { notifyBrowsers } from './live-notices.js';
 import { notifyMachines } from './machine-notices.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import type { MovePolicy } from './object-move.js';
+import type { ProjectAllows } from './chrome-sites.js';
+import { OwnSites, type OwnSitesView } from './own-sites.js';
 
 const EMPTY_SHA256 = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' as const;
 export class SettingsRevisionConflict extends Error {
@@ -85,11 +88,13 @@ interface SettingsChangedEvent { type: 'settings.changed'; userRevision: number;
 
 export class UserSettingsDO extends BudgetedDurableObject {
   private readonly changes: LiveChanges;
+  private readonly sites: OwnSites;
   /** The team's handle, and the address a bot's commits are signed with. */
   protected override movePolicy(): MovePolicy { return { addresses: { user_settings: ['settings_json'] } }; }
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.changes = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });
+    this.sites = new OwnSites(ctx.storage, () => { this.changes.mark('browsers'); this.changes.mark('needs-you'); this.changes.wake(); });
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS user_settings (
@@ -152,6 +157,19 @@ export class UserSettingsDO extends BudgetedDurableObject {
         this.ctx.storage.sql.exec('INSERT INTO runtime_config(id, generation, content, checksum, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?)', legacy.generation, content, await sha256(content), legacy.updatedAt, 'runtime-migration');
       }
     });
+  }
+  /** The sites this person lets agents open in their own Chromes (`own-sites.ts`), met by `projects`. */
+  sitesFor(projects: readonly ProjectAllows[]): OwnSitesView {
+    return this.sites.view(projects);
+  }
+  /** They let agents open what the projects `kept` allow before they had a list: it goes on it, now and later. The list is
+   * then met by `projects`. */
+  keepSitesOf(kept: readonly ProjectAllows[], projects: readonly ProjectAllows[]): OwnSitesView {
+    for (const project of kept) this.sites.answer(project, true, project.allowed);
+    return this.sites.view(projects);
+  }
+  changeSites(change: OwnSitesChange, allowed: readonly string[]): void {
+    this.sites.change(change, allowed);
   }
   /** The person's first steps, with those they left as they were; null when they have no list, or dismissed it. */
   firstSteps(): { kept: string[] } | null {

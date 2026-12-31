@@ -1,4 +1,4 @@
-import type { RuntimeLifecycleApprovalQuestion, RuntimeMcpElicitationQuestion, RuntimeMcpElicitationRequest, RuntimeMcpElicitResult, RuntimeMcpTaskReference, RuntimePlanStep, RuntimeQuestionClosed, RuntimeQuestionTool, RuntimeScriptApprovalQuestion, RuntimeSecureInputQuestion, RuntimeTakeoverQuestion, RuntimeTodoItem } from '@gitspace/protocol-runtime';
+import type { RuntimeLifecycleApprovalQuestion, RuntimeMcpElicitationQuestion, RuntimeMcpElicitationRequest, RuntimeMcpElicitResult, RuntimeMcpTaskReference, RuntimePlanStep, RuntimeQuestionClosed, RuntimeQuestionTool, RuntimeScriptApprovalQuestion, RuntimeSecureInputQuestion, RuntimeSiteQuestion, RuntimeTakeoverQuestion, RuntimeTodoItem } from '@gitspace/protocol-runtime';
 import { defineDoc, type CheckpointInfo } from '@earendil-works/pi-durable';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { RuntimeAttachment, RuntimeTurnStarter } from '@gitspace/protocol-runtime';
@@ -33,7 +33,7 @@ export const PlanDoc = defineDoc<{ text: string; status: 'draft' | 'proposed' | 
  * or an MCP client did; absent, a person answered. `closed`: it closed unanswered and takes no answer. `message`: the
  * person's message, by its request id, that answered or closed it. `request`: the request id of the input whose turn
  * asked it, on a block ask posted since it is recorded. */
-export type Question = { id: string; conversationId: string; kind: 'ask' | 'approval' | 'takeover' | 'lifecycle-approval' | 'secure-input' | 'mcp-elicitation' | 'script-approval'; prompt: string; choices: string[]; answer: JsonValue | null; askedAt?: string; answeredAt?: string; answeredBy?: AskAnswerer; closed?: RuntimeQuestionClosed; message?: string; tool?: RuntimeQuestionTool; takeover?: RuntimeTakeoverQuestion; lifecycle?: RuntimeLifecycleApprovalQuestion; secureInput?: RuntimeSecureInputQuestion; mcpElicitation?: RuntimeMcpElicitationQuestion; script?: RuntimeScriptApprovalQuestion; request?: string };
+export type Question = { id: string; conversationId: string; kind: 'ask' | 'approval' | 'takeover' | 'lifecycle-approval' | 'secure-input' | 'mcp-elicitation' | 'script-approval'; prompt: string; choices: string[]; answer: JsonValue | null; askedAt?: string; answeredAt?: string; answeredBy?: AskAnswerer; closed?: RuntimeQuestionClosed; message?: string; tool?: RuntimeQuestionTool; takeover?: RuntimeTakeoverQuestion; lifecycle?: RuntimeLifecycleApprovalQuestion; secureInput?: RuntimeSecureInputQuestion; mcpElicitation?: RuntimeMcpElicitationQuestion; script?: RuntimeScriptApprovalQuestion; site?: RuntimeSiteQuestion; request?: string };
 export const QuestionsDoc = defineDoc<{ items: Question[] }>({ kind: 'gitspace.questions', version: 1, scope: 'session', initial: () => ({ items: [] }), checkpointWhen: boundedReplay });
 /** A stored answer a continued MCP call gives a server's request again: the request (and, task-scoped, its input key)
  * and what the server receives. */

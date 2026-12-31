@@ -520,6 +520,8 @@ export class UserRelayDO extends BudgetedDurableObject {
   /** Browser powers (`browser-powers.ts`): what a workspace's agents may do beyond its sites on each approved Chrome,
    * and Everything for the workspace on one Chrome, allowed for an hour or ended. */
   browserRelayPowers(projectId: string, workspaceId: string) { return this.browserRelay.powers(projectId, workspaceId); }
+  /** The projects a Chrome of person `owner` was approved for before people had a list of their own sites. */
+  browserApprovedBeforeLists(owner: string) { return this.browserRelay.approvedBeforeLists(owner); }
   browserRelayEverything(projectId: string, workspaceId: string, pairingId: string, on: boolean) { return this.browserRelay.everything(projectId, workspaceId, pairingId, on); }
   browserRelayUnpair(viewer: BrowserViewer, pairingId: string) { return this.browserRelay.unpair(viewer, pairingId); }
   /** Somebody left the team: every Chrome of theirs is unpaired, as `actor`; the Chromes a person paired. */

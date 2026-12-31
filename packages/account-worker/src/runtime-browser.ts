@@ -3,8 +3,9 @@ import type { BrowserWorkspaceServiceHostname } from '@gitspace/runtime-machine/
 import type { ToolServices } from '@gitspace/runtime-core';
 import { z } from 'zod';
 import { READ_SITE_ACTIONS, browserOriginMatches, readSiteRefusal, type BrowserSiteLevel } from '@gitspace/protocol-environment';
+import { BROWSER_SITE_LEVELS } from '@gitspace/protocol-environment/browser-site-level';
 import { RuntimeBrowserArgumentsSchema, RuntimeBrowserToolArgumentsSchema, RuntimeBrowserOverviewSchema, RuntimeBrowserPreviewSchema, RuntimeAccountBrowserSignedGrantSchema, RuntimeBrowserApprovalCardSchema, RuntimeBrowserGrantSchema, RuntimeBrowserSignedGrantSchema, RuntimeBrowsersDocumentSchema, RuntimeToolDispatchSchema, RuntimeBrowserStatusSchema, RuntimeBrowserArtifactPageSchema, browserBase64, canonicalBrowserAuthorization, signRuntimeBrowserAuthorization, signRuntimeBrowserGrant, type RuntimeBrowserAuthorizationBody, type RuntimeBrowserHolder, type RuntimeBrowserManagement, type RuntimeBrowsersDocument, type RuntimeBrowsersDocumentGroup, type RuntimeToolDispatch, type RuntimeToolResult } from '@gitspace/protocol-runtime';
-import type { BrowserSitesSource, RuntimeProjectBrowserSettings, RuntimeBrowserPreview, RuntimeBrowserOverview, RuntimeBrowserGrant, RuntimeBrowserCapture, RuntimeBrowserCaptureView, RuntimeBrowserCommentStatus, RuntimeBrowserCommentThreadView, RuntimeBrowserCommentWrite } from '@gitspace/protocol-runtime';
+import type { BrowserSitesSource, RuntimeProjectBrowserSettings, RuntimeBrowserPreview, RuntimeBrowserOverview, RuntimeBrowserGrant, RuntimeBrowserCapture, RuntimeBrowserCaptureView, RuntimeBrowserCommentStatus, RuntimeBrowserCommentThreadView, RuntimeBrowserCommentWrite, RuntimeSiteQuestion } from '@gitspace/protocol-runtime';
 import { RuntimeBrowserConnectedTabSchema, RuntimeBrowserShareSchema } from '@gitspace/protocol-runtime';
 import type { RuntimeAttachment, RuntimeBrowserArguments } from '@gitspace/protocol-runtime';
 import type { RuntimeBrowserCaptureShare } from '@gitspace/protocol-runtime';
@@ -37,6 +38,7 @@ export interface RuntimeBrowserAuthority {
   takeoverTab: ToolServices['takeoverTab'];
   secureInput: NonNullable<ToolServices['secureInput']>;
   fillSecret: NonNullable<ToolServices['fillSecret']>;
+  askSite: NonNullable<ToolServices['askSite']>;
   /** Resolves when you hand a tab of the workspace's groups back (docs/APERTURE-DESIGN.md §7.2), at once when you do
    * not hold it; rejects when `signal` aborts. Event-driven, within this workspace object. */
   waitForHandback(target: BrowserTabTarget, signal: AbortSignal): Promise<void>;
@@ -86,9 +88,9 @@ type BrowserEnvironment = {
 /** What the browser authority uses of the workspace runtime: open takeover questions, whether a conversation is the
  * main agent's, browser events and machine attachments. */
 type BrowserRuntime = Pick<WorkspaceRuntime, 'browserEvent'> & { harness: Pick<WorkspaceRuntime['harness'], 'snapshot'>; browserConversation(conversationId: string): Promise<{ root: boolean }>; attachments: Pick<WorkspaceRuntime['attachments'], 'list' | 'execute'> };
-/** What a workspace's agents may do beyond its sites on one Chrome its project approved (`browser-powers.ts`):
- * `supported` while its extension enforces powers. */
-type ChromePowers = { pairingId: string; name: string; powers: BrowserPower[]; supported: boolean; everything: BrowserEverything | null };
+/** What a workspace's agents may do beyond its sites on one Chrome its project approved (`browser-powers.ts`), and whose
+ * it is (null: the team's): `supported` while its extension enforces powers. */
+type ChromePowers = { pairingId: string; name: string; owner: string | null; powers: BrowserPower[]; supported: boolean; everything: BrowserEverything | null };
 /** Where the workspace keeps its browser signing key. */
 export type RuntimeBrowserKeyStorage = Pick<BrowserStorage, 'get' | 'transaction'>;
 export async function runtimeBrowserKey(storage: RuntimeBrowserKeyStorage) {
@@ -134,12 +136,16 @@ export async function retireWorkspaceBrowsers(storage: { list(options: { prefix:
   for (const key of (await storage.list({ prefix: BROWSER_GROUP_ROWS })).keys()) await storage.delete(key);
   await relay.browserRelayRetireWorkspace(identity.projectId, identity.workspaceId);
 }
-/** `approvedSites`: the approved sites at their levels, and where the workspace's browser origins are declared.
- * `siteApprover`: who approves a site declared there, as an agent names them: "the user" when the person the
- * conversation acts as may, else the people who may, by name, and that this person can't. */
+/** What an agent does about a site that isn't open to it on somebody's Chrome. */
+const ASK_FOR_SITE = 'Ask for it with ask_site, or use the cloud browser (source "headless"), which opens every site.';
+interface OpenSite { pattern: string; level: BrowserSiteLevel }
+/** `approvedSites`: the sites the workspace may open at their levels, and where its Environment is declared. */
 export type RuntimeBrowserAuthorityOptions = {
   storage: BrowserStorage; env: BrowserEnvironment; identity: { projectId: string; workspaceId: string }; runtime(): BrowserRuntime; selectExecution(args: RuntimeBrowserArguments, candidates: RuntimeAttachment[]): Promise<RuntimeAttachment>; approvedSites(): Promise<{ sites: { pattern: string; level: BrowserSiteLevel }[]; source: BrowserSitesSource }>; groupName(): Promise<string>;
-  siteApprover(conversationId: string, source: BrowserSitesSource): Promise<string>;
+  /** Which of `sites` agents open in a Chrome of `owner` (null: the team's). */
+  sitesInChrome(owner: string | null, sites: readonly OpenSite[]): Promise<OpenSite[]>;
+  /** Who allows sites in this project, by name; null when the person the conversation acts as does. */
+  siteApprovers(conversationId: string): Promise<string | null>;
   /** The workspace's running http services at their workspace URLs. */
   services(): Promise<WorkspaceServiceUrl[]>;
   /** The workspace's drive, where captures are kept. */
@@ -237,14 +243,6 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     const conversation = await options.runtime().browserConversation(input.conversationId);
     const args = RuntimeBrowserArgumentsSchema.parse(input.args);
     if (args.source === 'relay' && !conversation.root) throw new Error('Logged-in Chrome relay is main-agent-only. Subagents must use source:"headless".');
-    const declared = args.source === 'relay' ? await options.approvedSites() : null;
-    const approved = declared?.sites ?? [];
-    /** What the agent does about a site that isn't approved, naming who can. */
-    const declare = async () => {
-      const who = declared === null ? 'the user' : await options.siteApprover(input.conversationId, declared.source);
-      return declared?.source.kind === 'environment' ? `Ask ${who} to add the site to the project’s browser origins in Project settings › Environment, then to approve it in Environment`
-        : `Propose the site in browser.origins in .gitspace/bundle.json and commit the environment definition, then ask ${who} to approve it in Environment`;
-    };
     // Browser powers: on your Chrome, what the project's approval of it gives agents and Everything while it lasts.
     // An extension that cannot enforce them gets neither in its grant.
     let chrome: ChromePowers | undefined;
@@ -254,18 +252,25 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       chrome = placement.kind === 'account-relay' ? (await relay.browserRelayPowers(identity.projectId, identity.workspaceId)).find(item => item.pairingId === placement.pairingId) : undefined;
     }
     const everything = chrome?.supported && chrome.everything ? chrome.everything : null;
+    // Any Chrome opens the workspace's own services; a person's own opens only the project's sites their list has too.
+    const approved: OpenSite[] = [];
+    if (chrome) {
+      const { owner } = chrome;
+      const [open, services] = await Promise.all([options.approvedSites().then(({ sites }) => options.sitesInChrome(owner, sites)), options.services()]);
+      approved.push(...open, ...services.map(({ url }): OpenSite => ({ pattern: new URL(url).hostname, level: 'full' })));
+    }
     // As a grant carries them: `stepsOnly` the sites at interact, `read` those at read.
     const sites = { origins: [...new Set(approved.map(site => site.pattern))].sort(), stepsOnly: approved.filter(site => site.level === 'interact').map(site => site.pattern).sort(), read: approved.filter(site => site.level === 'read').map(site => site.pattern).sort() };
     // While Everything lasts the extension holds agents to its denylist, not to the approved sites.
     if (args.source === 'relay' && !everything) {
       const url = args.action === 'navigate' || args.action === 'open' ? args.url : undefined;
-      // Before any site is approved the workspace still gets its group: an empty agent tab, and tabs to list it, so the
-      // user can drag tabs in.
-      if (!sites.origins.length && !(args.action === 'open' && !args.url || args.action === 'tabs')) throw new Error(`No site is approved for this workspace yet, so on the user’s Chrome only open without url (an empty tab in the workspace group) and tabs work. ${await declare()}. Yolo never approves environment changes.`);
-      if (url && !sites.origins.some(pattern => browserOriginMatches(pattern, new URL(url).hostname))) throw new Error(`Browser origin is not approved. ${await declare()}. Yolo never approves environment changes.`);
+      // Before any site is open the workspace still gets its group: an empty agent tab, and tabs to list it, so the user
+      // can drag tabs in.
+      if (!sites.origins.length && !(args.action === 'open' && !args.url || args.action === 'tabs')) throw new Error(`No site is open to you on this Chrome yet: only open without url (an empty tab in the workspace group) and tabs work. ${ASK_FOR_SITE}`);
+      if (url && !sites.origins.some(pattern => browserOriginMatches(pattern, new URL(url).hostname))) throw new Error(`${new URL(url).hostname} is not open to you on this Chrome. ${ASK_FOR_SITE}`);
       // A script's sites are checked before anything is signed; your Chrome checks them again.
       for (const site of args.action === 'run' ? args.sites ?? [] : []) {
-        if (!sites.origins.includes(site)) throw new Error(`${site} is not an approved site of this workspace. Name sites exactly as approved: ${sites.origins.join(', ')}. To add one: ${await declare()}.`);
+        if (!sites.origins.includes(site)) throw new Error(`${site} is not a site open to you on this Chrome. Name sites exactly as they are listed: ${sites.origins.join(', ')}. ${ASK_FOR_SITE}`);
         if (sites.read.includes(site)) throw new Error(readSiteRefusal(site));
         if (sites.stepsOnly.includes(site)) throw new Error(`${site} allows single steps only, not scripts. Use single browser steps on it.`);
       }
@@ -798,7 +803,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       const found = row?.tabs.find(item => item.targetId === args.targetId);
       if (!row || !found) throw new Error(`The workspace's group on Chrome "${browser.name}" has no tab ${args.targetId}: web_browser tabs lists its tabs.`);
       const host = new URL(args.origin).hostname;
-      if (!(await options.approvedSites()).sites.some(site => browserOriginMatches(site.pattern, host))) throw new Error(`${host} is not an approved site of this workspace: secure input on the user's Chrome fills approved sites only.`);
+      if (!(await options.sitesInChrome(browser.owner?.principalId ?? null, (await options.approvedSites()).sites)).some(site => browserOriginMatches(site.pattern, host))) throw new Error(`${host} is not open to you on Chrome "${browser.name}", which takes secure input only on sites that are. ${ASK_FOR_SITE}`);
       tab = { source: 'chrome', pairingId: browser.pairingId, browser: `Chrome "${browser.name}"`, groupId: row.groupId, url: found.url, title: found.title };
     }
     const shown = URL.parse(tab.url)?.origin;
@@ -842,5 +847,20 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     await used();
     return { secret: args.secret, origin: args.origin };
   }
-  return { prepare, execute, manage, takeoverTab, secureInput, fillSecret, waitForHandback: (target, signal) => waitForHandback(identity.workspaceId, target, async () => await holder(target) !== undefined, signal) };
+  /** ask_site's question: the site, and the Chrome it is for (`projectChrome`). Refused when agents open it there already,
+   * and when only its level is too low and the person this turn acts for can't raise it. */
+  async function askSite({ conversationId, callId, args }: Parameters<NonNullable<ToolServices['askSite']>>[0]): Promise<RuntimeSiteQuestion> {
+    if (!(await options.runtime().browserConversation(conversationId)).root) throw new Error('Only the main agent asks for a site.');
+    const host = new URL(args.url).hostname, needed = BROWSER_SITE_LEVELS.indexOf(args.level);
+    const browser = await projectChrome(args.pairingId, conversationId), owner = browser.owner?.principalId ?? null;
+    const levelOn = (sites: readonly OpenSite[]) => Math.max(-1, ...sites.filter(site => browserOriginMatches(site.pattern, host)).map(site => BROWSER_SITE_LEVELS.indexOf(site.level)));
+    const { sites } = await options.approvedSites(), project = levelOn(sites);
+    if (levelOn(await options.sitesInChrome(owner, sites)) >= needed) throw new Error(`${host} is open to you already on Chrome "${browser.name}": use web_browser with source "relay" and pairingId ${browser.pairingId}.`);
+    if (project >= 0 && project < needed) {
+      const leads = await options.siteApprovers(conversationId);
+      if (leads !== null) throw new Error(`This project allows agents only to ${project === 0 ? 'look at' : 'click and type on'} ${host}. ${leads} can change that in Project settings › Sites: tell the user, or go on in the cloud browser (source "headless").`);
+    }
+    return { host, level: args.level, reason: args.reason, callId, browser: browser.name, owner: browser.owner };
+  }
+  return { prepare, execute, manage, takeoverTab, secureInput, fillSecret, askSite, waitForHandback: (target, signal) => waitForHandback(identity.workspaceId, target, async () => await holder(target) !== undefined, signal) };
 }
