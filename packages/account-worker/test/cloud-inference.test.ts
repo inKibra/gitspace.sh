@@ -309,6 +309,34 @@ describe('Cloud inference credential authority', () => {
     expect(reads).toBe(4);
   });
 
+  it('reads the models of people\'s own accounts too, where the team has none of that provider', async () => {
+    const vault = env.CREDENTIALS.getByName(await seedVault([]));
+    await runInDurableObject(vault, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status) VALUES ('p-ines', 'person', 'Ines', 1, 'member', 'active'), ('p-left', 'person', 'Left', 1, 'member', 'removed')");
+      const row = state.storage.sql.exec<{ profile_json: string }>("SELECT profile_json FROM inference_profiles WHERE profile_id = 'default'").one();
+      const profile = z.looseObject({ settings: z.record(z.string(), z.unknown()) }).parse(JSON.parse(row.profile_json));
+      state.storage.sql.exec("UPDATE inference_profiles SET profile_json = ? WHERE profile_id = 'default'", JSON.stringify({ ...profile, settings: { ...profile.settings, 'providers.personal': ['anthropic:api_key'] } }));
+    });
+    for (const owner of ['p-ines', 'p-left']) await vault.cloudSetApiKey({ profileId: personalCredentialsId(owner), providerId: 'anthropic', key: `${owner}-key` });
+    const asked: Array<string | null> = [];
+    network.use(
+      // Newer than the catalog of this release.
+      http.get('https://pi.dev/api/models/providers/:provider', ({ params }) => HttpResponse.json(params.provider === 'anthropic' ? [{
+        id: 'claude-opus-9', name: 'Claude Opus 9', api: 'anthropic-messages', provider: 'anthropic', baseUrl: 'https://api.anthropic.com', reasoning: true, input: ['text', 'image'],
+        cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }, contextWindow: 1_000_000, maxTokens: 128_000,
+      }] : [])),
+      http.get('https://api.anthropic.com/v1/models', ({ request }) => {
+        asked.push(request.headers.get('x-api-key'));
+        return HttpResponse.json({ data: ['claude-opus-9', 'claude-opus-8-lab', 'claude-opus-5-5'].map(id => ({ id, display_name: id, line: 'opus' })), has_more: false, last_id: null });
+      }),
+    );
+    const rows = z.object({ anthropic: z.array(z.object({ id: z.string() })) }).parse(JSON.parse(await vault.cloudProfileCatalog('default')));
+    // One from pi.dev, and one only her own account lists.
+    expect(rows.anthropic.map(row => row.id)).toEqual(expect.arrayContaining(['claude-opus-9', 'claude-opus-8-lab']));
+    expect(asked).toEqual(['p-ines-key']);
+    expect((await vault.cloudCredentialAccounts('default', 'anthropic', ['p-ines']))[0]?.models).toContain('claude-opus-9');
+  });
+
   it('signing out a whole provider only disables its accounts', async () => {
     const vault = env.CREDENTIALS.getByName(await seedVault([{ id: 'only', provider: 'openai-codex', access: 'access-only', accountId: 'account-only' }]));
     const [account] = await vault.cloudCredentialAccounts('default');

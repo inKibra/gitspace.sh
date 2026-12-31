@@ -5,7 +5,7 @@ import { env } from 'cloudflare:test';
 import { http, HttpResponse } from 'msw';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
-import { AssistantPlugins, pluginToolReads } from '../src/assistant-plugins.js';
+import { AssistantPlugins, pluginToolDeletes, pluginToolReads } from '../src/assistant-plugins.js';
 import { resetMcpSignIn } from '../src/mcp-oauth.js';
 import { client, connection, orderBoard, project, rpc, type TestClient } from './assistant-fixtures.js';
 import { browser } from './fixtures/passkeys.js';
@@ -85,4 +85,10 @@ it('takes a tool for one that changes something unless its server or its name sa
   expect(['create_issue', 'get_or_create_label', 'sync'].map((name) => pluginToolReads({ name }))).toEqual([false, false, false]);
   expect(pluginToolReads({ name: 'sync', annotations: { readOnlyHint: true } })).toBe(true);
   expect(pluginToolReads({ name: 'get_issue', annotations: { readOnlyHint: false } })).toBe(false);
+});
+
+it('takes a tool for one that deletes something by its name, and an edit its server calls destructive for an edit', () => {
+  expect(['delete_issue', 'removeLabel', 'trash-page'].map((name) => pluginToolDeletes({ name }))).toEqual([true, true, true]);
+  expect(['create_issue', 'update_issue'].map((name) => pluginToolDeletes({ name, annotations: { destructiveHint: true } }))).toEqual([false, false]);
+  expect(pluginToolDeletes({ name: 'reset_board', annotations: { destructiveHint: true } })).toBe(true);
 });

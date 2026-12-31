@@ -74,6 +74,13 @@ export function pluginToolReads({ name, annotations }: Pick<PluginTool, 'name' |
   const words = wordsOf(name);
   return words.some((word) => Object.hasOwn(READS, word)) && !words.some((word) => Object.hasOwn(CHANGES, word));
 }
+const DELETES: Readonly<Record<string, true>> = { delete: true, remove: true, destroy: true, erase: true, purge: true, trash: true, wipe: true, drop: true, revoke: true };
+/** Whether a tool deletes something: by its name, else, where that names no other change, as its server says (many call
+ * an edit destructive too). */
+export function pluginToolDeletes({ name, annotations }: Pick<PluginTool, 'name' | 'annotations'>): boolean {
+  const words = wordsOf(name);
+  return words.some((word) => Object.hasOwn(DELETES, word)) || annotations?.destructiveHint === true && !words.some((word) => Object.hasOwn(CHANGES, word));
+}
 const ContentSchema = z.looseObject({ isError: z.boolean().optional(), content: z.array(z.looseObject({ type: z.string(), text: z.string().optional() })).optional(), structuredContent: z.unknown().optional() });
 /** A tool's result as the model reads it: its text, else its data. */
 function resultText(value: unknown): { text: string; isError: boolean } {
@@ -169,8 +176,8 @@ export class AssistantPlugins {
     }) };
   }
 
-  /** Uses a tool. `began`: one that changes something is about to be used, called `title`. */
-  async use(input: z.infer<typeof UsePluginToolSchema>, began: (title: string) => Promise<void>): Promise<PluginUse> {
+  /** Uses a tool. `began`: one that changes something is about to be used, called `title`; `deletes`: it deletes something. */
+  async use(input: z.infer<typeof UsePluginToolSchema>, began: (title: string, deletes: boolean) => Promise<void>): Promise<PluginUse> {
     const asker = await this.asker();
     if ('refused' in asker) return { status: 'refused', text: asker.refused, unlinked: true };
     const plugin = (await assistantPlugins(this.env, asker.viewer, this.scope)).plugins.find(({ connection }) => connection.id === input.plugin || connection.label === input.plugin);
@@ -179,7 +186,7 @@ export class AssistantPlugins {
     try {
       const tool = (await this.listed(calls, connection.id)).find(({ name }) => name === input.tool);
       if (!tool) return { status: 'refused', text: `${connection.label} has no tool ${input.tool}: find_plugin_tools lists them.` };
-      if (!pluginToolReads(tool)) await began(`${connection.label}: ${tool.annotations?.title ?? tool.title ?? wordsOf(tool.name).join(' ')}`);
+      if (!pluginToolReads(tool)) await began(`${connection.label}: ${tool.annotations?.title ?? tool.title ?? wordsOf(tool.name).join(' ')}`, pluginToolDeletes(tool));
       if (!this.seen.used.some(({ label }) => label === connection.label)) this.seen.used.push({ label: connection.label, own });
       if (own && input.share !== true) this.seen.keepPrivate = true;
       const { value, handoff } = await calls.invoke(z.json().parse({ connectionId: connection.id, name: input.tool, arguments: input.arguments ?? {} }), AbortSignal.timeout(USE_MS));

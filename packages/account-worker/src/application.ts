@@ -4825,9 +4825,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   });
   private readonly catalogBuilds = new Map<string, Promise<ProfileCatalog>>();
 
-  /** A profile's source models by provider (`ProfileCatalog`) as JSON, for every provider it has an account for: pi-ai's
-   * rows, pi.dev's published rows over them, and the models its accounts list that neither has. `refresh` reads pi.dev
-   * and the accounts' lists past their caches. */
+  /** A profile's source models by provider (`ProfileCatalog`) as JSON, for every provider it has an account for, people's
+   * own that pay in it included: pi-ai's rows, pi.dev's published rows over them, and the models its accounts list that
+   * neither has. `refresh` reads pi.dev and the accounts' lists past their caches. */
   async cloudProfileCatalog(profileId: string, refresh = false): Promise<string> {
     return JSON.stringify(await this.profileCatalog(profileId, refresh));
   }
@@ -4842,15 +4842,21 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   private async buildProfileCatalog(profileId: string, refresh: boolean): Promise<ProfileCatalog> {
-    const accounts = await this.cloudCredentialAccounts(profileId);
-    await Promise.all(accounts.filter(account => ACCOUNT_MODEL_PROVIDERS[account.provider] === true).map(account => this.readAccountModels(profileId, account.id, refresh)));
+    const accounts = (await this.cloudCredentialAccounts(profileId)).map(({ id, provider }) => ({ store: profileId, id, provider }));
+    // Of the kinds the profile lets, people's own accounts pay too: a provider only they are connected to needs its models.
+    const kinds = personalCredentialsOwner(profileId) === null ? personalKinds(this.requireInferenceProfile(profileId).settings) ?? [] : [];
+    if (kinds.length) {
+      const own = this.ctx.storage.sql.exec<{ profile_id: string; row_id: number; provider: string; expires_at: number }>("SELECT c.profile_id, c.rowid AS row_id, c.provider, c.expires_at FROM inference_credentials c JOIN principals p ON c.profile_id = ? || p.principal_id WHERE c.state = 'active' AND COALESCE(p.status, 'active') = 'active' ORDER BY c.rowid", personalCredentialsId(''));
+      for (const row of own) if (kinds.includes(`${row.provider}:${row.expires_at === 0 ? 'api_key' : 'subscription'}`)) accounts.push({ store: row.profile_id, id: String(row.row_id), provider: row.provider });
+    }
+    await Promise.all(accounts.filter(account => ACCOUNT_MODEL_PROVIDERS[account.provider] === true).map(account => this.readAccountModels(account.store, account.id, refresh)));
     const enabled = [...new Set(accounts.map(account => account.provider))];
     const sources = publishedProviderSource().filter(provider => enabled.includes(provider.id));
     const registry = createModels({ authContext: noAmbientAuth, modelsStore: this.publishedRows });
     for (const provider of sources) registry.setProvider({ ...provider, auth: { apiKey: { name: 'Public catalog', resolve: async () => ({ auth: { apiKey: 'catalog-only' }, source: 'Public catalog' }) } } });
     // A failed publication read leaves a provider on pi-ai's pinned rows (and pi.dev's last stored ones).
     await registry.refresh({ allowNetwork: true, force: refresh, providers: enabled });
-    const listed = this.storedAccountModels(profileId);
+    const listed = new Map([...new Set(accounts.map(account => account.store))].flatMap(store => [...this.storedAccountModels(store)]));
     const catalog: Record<string, AnyModel[]> = {};
     for (const provider of sources) {
       const rows = provider.getAllModels?.() ?? provider.getModels();
@@ -4871,7 +4877,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const cached = this.ctx.storage.sql.exec<{ observed_at: number; error: string | null }>('SELECT observed_at, error FROM credential_models WHERE profile_id = ? AND credential_id = ?', profileId, credentialId).toArray()[0];
     if (!refresh && cached && now - cached.observed_at < (cached.error === null ? ACCOUNT_MODELS_TTL_MS : ACCOUNT_MODELS_RETRY_MS)) return;
     try {
-      const resolved = await this.cloudResolveCredential({ profileId, credentialId });
+      const owner = personalCredentialsOwner(profileId);
+      const resolved = await this.cloudResolveCredential({ profileId, credentialId, ...(owner === null ? {} : { people: [owner] }) });
       const models = await listAccountModels(resolved.credential.type === 'api_key' ? { provider: resolved.provider, type: 'api_key', key: resolved.credential.key } : { provider: resolved.provider, type: 'oauth', access: resolved.credential.access });
       this.ctx.storage.sql.exec('INSERT INTO credential_models(profile_id, credential_id, observed_at, models_json, error) VALUES (?, ?, ?, ?, NULL) ON CONFLICT(profile_id, credential_id) DO UPDATE SET observed_at = excluded.observed_at, models_json = excluded.models_json, error = NULL', profileId, credentialId, Date.now(), JSON.stringify(models));
     } catch (error) {
