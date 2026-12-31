@@ -185,16 +185,22 @@ describe('the in-page overlay', () => {
     call(browserOverlayFunction, show);
     const ours = host();
     call(browserCaptureBarFunction, { binding: '__gitspaceSend', show: { mode: 'capture', name: 'Order', startedAt: Date.now(), steps: 0, comments: 0, sound: null, saving: false } });
+    /** Settles once `holds`, as the page tells of what changed under its root. */
+    const changed = (holds: () => boolean) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const observer = new window.MutationObserver(() => { if (holds()) { observer.disconnect(); resolve(); } });
+      observer.observe(window.document.documentElement, { childList: true });
+      return promise;
+    };
     // An earlier version's toolbar, drawn after this one from a world of its own.
     const stale = window.document.createElement('div');
     stale.setAttribute('data-gitspace-overlay', '');
     window.document.documentElement.appendChild(stale);
-    while (stale.isConnected) await new Promise(resolve => setTimeout(resolve, 1));
+    await changed(() => !stale.isConnected);
     expect(window.document.querySelectorAll('[data-gitspace-overlay]')).toHaveLength(2);
     // That earlier toolbar took this one away as it installed.
     ours?.remove();
-    // The page tells its observers on its own timer; a toolbar that never comes back runs into the test's own time limit.
-    while (!ours?.isConnected) await new Promise(resolve => setTimeout(resolve, 1));
+    await changed(() => ours?.isConnected === true);
   });
 
   it('asks the extension to draw it again once nothing refreshed it for 75 s, and leaves when the extension cannot be asked', async () => {
