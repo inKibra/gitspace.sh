@@ -800,6 +800,8 @@ const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
   'scripts.openFile': true, 'scripts.ask': true, 'scripts.answer': true,
   // Which sites agents open in somebody's Chrome, with their logins, is never an agent's to widen.
   'projects.sites.put': true, 'projects.sites.decide': true, 'projects.sites.remove': true, 'projects.sites.answer': true, 'settings.sites.change': true,
+  // Nor is which of a person's own logins their assistant uses.
+  'mcp.assistant.set': true,
   // Machine profiles: approving one for team machines or on a machine lets its setup run there; declining a Lead's
   // proposal is told to them, and declining on a machine keeps its setup off it.
   'machine.profiles.approve': true, 'machine.profiles.decline': true, 'machine.profiles.approveForTeam': true, 'machine.profiles.machineDecision': true,

@@ -1845,6 +1845,13 @@ export const testMcpConnectionContract = gitspaceRpc
   .errors({ McpInvalid: rpcErrors.mcpInvalid, McpHostOffline: rpcErrors.mcpHostOffline, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+const AssistantPluginsCodec = wire.object({ kept: wire.array(wire.string) });
+/** The caller's own connections they keep from their assistant (Slack, Cmd+K), by id: it uses all others of theirs. */
+export const getAssistantPluginsContract = gitspaceRpc.procedure().input(wire.object({})).output(AssistantPluginsCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Lets the caller's assistant use one of their own connections, or keeps it from it. */
+export const setAssistantPluginContract = gitspaceRpc.procedure().input(wire.object({ connectionId: wire.string, on: wire.boolean })).output(AssistantPluginsCodec)
+  .errors({ McpNotFound: rpcErrors.mcpNotFound, OperationFailed: rpcErrors.operationFailed }).mutation();
+
 /** Starts OAuth sign-in for a Streamable HTTP or SSE connection: returns the authorization server's page to open, or
  * null when the stored grant was refreshed without one. The account Worker's callback finishes it. */
 export const signInMcpConnectionContract = gitspaceRpc
@@ -5564,6 +5571,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       signIn: signInMcpConnectionContract,
       test: testMcpConnectionContract,
     },
+    assistant: { get: getAssistantPluginsContract, set: setAssistantPluginContract },
     composio: {
       setup: {
         get: getComposioSetupContract,

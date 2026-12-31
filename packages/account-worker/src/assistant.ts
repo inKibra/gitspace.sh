@@ -64,8 +64,9 @@ export interface AssistantQuestion {
 }
 /** The answer as the surface shows it, what the thread is now about and its name, the changes the agent suggested (MCP)
  * or made (elsewhere), and the id the thread keeps the answer under (Share posts it). `privateText`, when set on a public
- * channel mention, is sent ephemerally to the asker first before `text` is posted publicly in the thread. */
-export interface AssistantReply { text: string; privateText?: string | null; subject: AssistantSubject | null; subjectName: string | null; suggestions: AssistantSuggested[]; changes: AssistantMade[]; answerId: string }
+ * channel mention, is sent ephemerally to the asker first before `text` is posted publicly in the thread. `pluginsAlone`:
+ * so are the changes its plugins made, since they come from the asker's own. */
+export interface AssistantReply { text: string; privateText?: string | null; pluginsAlone?: boolean; subject: AssistantSubject | null; subjectName: string | null; suggestions: AssistantSuggested[]; changes: AssistantMade[]; answerId: string }
 /** What the asker sees, read once per question: their live projects and workspaces, status rows, the open items
  * addressed to them and their Needs-you rows. */
 interface Records {
@@ -111,10 +112,16 @@ export async function answerQuestion(env: Env, asked: Omit<AssistantQuestion, 'k
     const prSummary = await mentionedPrSummary(env, records, asked, classified.subject);
     const brief = briefing(records, classified.subject, talk, prSummary);
     const ran = await talk.answer({ principalId: viewer.principalId, actor: asked.actor, surface: asked.actor.surface, publicChannel: asked.publicChannel === true, question: asked.question, brief, context: talk.said?.(records.directory) ?? asked.context });
+    // An answer written by an object that still runs the release before plugins has none.
+    const { used, keepPrivate } = ran.plugins ?? { used: [], keepPrivate: false };
+    const written = ran.status === 'answered' ? ran.text
+      : ran.status === 'no-model' ? `The assistant needs a model provider to answer this: the inference profile it uses has no model available. An Owner or Admin connects a provider in ${format.link(inferenceProvidersUrl(env), 'Settings › Inference')}.`
+      : `I could not finish: ${ran.reason}.`;
+    const text = used.length === 0 ? written : `${written}\n\n_From ${used.map(({ label, own }) => `${label} (${own ? 'your' : 'the team’s'} login)`).join(' and ')}._`;
+    const alone = keepPrivate && asked.publicChannel === true;
     reply = {
-      text: ran.status === 'answered' ? ran.text
-        : ran.status === 'no-model' ? `The assistant needs a model provider to answer this: the inference profile it uses has no model available. An Owner or Admin connects a provider in ${format.link(inferenceProvidersUrl(env), 'Settings › Inference')}.`
-        : `I could not finish: ${ran.reason}.`,
+      text: alone ? `I sent the answer to you alone, above: it comes from your own ${used.filter(({ own }) => own).map(({ label }) => label).join(' and ')}. Tell me to share it here if everybody may see it.` : text,
+      ...(alone ? { privateText: text.replace(/<\/?private>/giu, '') } : {}), pluginsAlone: alone,
       subject: classified.subject, suggestions: ran.suggestions, changes: ran.changes, failed: ran.status === 'failed',
     };
   }

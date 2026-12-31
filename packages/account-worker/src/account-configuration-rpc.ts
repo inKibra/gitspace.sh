@@ -49,6 +49,8 @@ import {
   getMcpConnectionStatusContract,
   signInMcpConnectionContract,
   testMcpConnectionContract,
+  getAssistantPluginsContract,
+  setAssistantPluginContract,
   listProjectMcpGrantsContract,
   listOwnMcpGrantsContract,
   putProjectMcpGrantContract,
@@ -709,6 +711,17 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'testConnection', message: error instanceof Error ? error.message : String(error) }));
     }
   });
+  const assistantPlugins = server.implement(getAssistantPluginsContract).handler(async ({ errors }) => {
+    try { return ok({ kept: await acrossRelease(() => principalObject(env.USER_MCP_CONNECTIONS, principalId).keptFromAssistant()) }); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read which plugins your assistant uses', message: error instanceof Error ? error.message : String(error) })); }
+  });
+  const setAssistantPlugin = server.implement(setAssistantPluginContract).handler(async ({ input, errors }) => {
+    try { return ok({ kept: await acrossRelease(() => principalObject(env.USER_MCP_CONNECTIONS, principalId).letAssistantUse(principalId, input.connectionId, input.on)) }); }
+    catch (error) {
+      if (error instanceof Error && error.name === 'McpConnectionNotFoundError') return err(errors.McpNotFound({ resource: 'connection', id: input.connectionId }));
+      return err(errors.OperationFailed({ operation: 'change which plugins your assistant uses', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
   const listGrants = server.implement(listProjectMcpGrantsContract).handler(async ({ input, errors }) => {
     try {
       const authority = await project(input.projectId);
@@ -1313,6 +1326,6 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     skills: { list: listSkills, update: updateSkill, library: skillLibrary, read: readSkill, create: createSkill, edit: editSkill, configure: configureSkill, assign: assignSkill, delete: deleteSkill },
     automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, settlePaused: settlePausedAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException }, codemodeChannels: automationCodemodeChannels, codemodeReceipts: automationCodemodeReceipts, resetCodemodeChannel: resetAutomationCodemodeChannel, fireCodemodeTimer: fireAutomationCodemodeTimer },
     spaceApi: { get: spaceApiGet, approve: spaceApiApprove, decline: spaceApiDecline, save: spaceApiSave, disable: spaceApiDisable, test: spaceApiTest, call: spaceApiCall, act: spaceApiAct, resetChannel: spaceApiResetChannel, mintOidcToken: spaceApiMintOidcToken, rotateOidcKeys: spaceApiRotateOidcKeys },
-    mcp: { discover, connections: { list: listConnections, create: createConnection, update: updateConnection, setEnabled: setConnectionEnabled, delete: deleteConnection, status: connectionStatus, signIn, test: testConnection }, grants: { list: listGrants, own: listOwnGrants, put: putGrant, delete: deleteGrant }, composio: { catalog, authorize, reconnect, refresh, tools, updateTools, disconnect } },
+    mcp: { discover, connections: { list: listConnections, create: createConnection, update: updateConnection, setEnabled: setConnectionEnabled, delete: deleteConnection, status: connectionStatus, signIn, test: testConnection }, assistant: { get: assistantPlugins, set: setAssistantPlugin }, grants: { list: listGrants, own: listOwnGrants, put: putGrant, delete: deleteGrant }, composio: { catalog, authorize, reconnect, refresh, tools, updateTools, disconnect } },
   };
 }

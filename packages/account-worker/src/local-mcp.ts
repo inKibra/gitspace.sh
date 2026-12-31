@@ -217,6 +217,7 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
           machine_id TEXT NOT NULL,
           call_json TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS kept_from_assistant(connection_id TEXT PRIMARY KEY);
       `);
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(composio_authorizations)').toArray().some((column) => column.name === 'connected_account_id')) {
         this.ctx.storage.sql.exec('ALTER TABLE composio_authorizations ADD COLUMN connected_account_id TEXT');
@@ -484,6 +485,17 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
     return this.savedOver(current);
   }
 
+  /** The person's own connections their assistant does not use (`assistant-plugins.ts`). */
+  keptFromAssistant(): string[] {
+    return this.ctx.storage.sql.exec<{ connection_id: string }>('SELECT connection_id FROM kept_from_assistant ORDER BY connection_id').toArray().map(({ connection_id }) => connection_id);
+  }
+  letAssistantUse(principalId: string, connectionId: string, on: boolean): string[] {
+    if (this.get(principalId, connectionId)?.scope !== 'personal') throw new McpConnectionNotFoundError(connectionId);
+    if (on) this.ctx.storage.sql.exec('DELETE FROM kept_from_assistant WHERE connection_id=?', connectionId);
+    else this.ctx.storage.sql.exec('INSERT OR IGNORE INTO kept_from_assistant(connection_id) VALUES(?)', connectionId);
+    return this.keptFromAssistant();
+  }
+
   delete(principalId: string, connectionId: string, expectedRevision: number): boolean {
     const current = this.get(principalId, connectionId);
     if (!current) throw new McpConnectionNotFoundError(connectionId);
@@ -496,6 +508,7 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
       connectionId,
       expectedRevision,
     );
+    this.ctx.storage.sql.exec('DELETE FROM kept_from_assistant WHERE connection_id=?', connectionId);
     if (waitsForSignIn(current)) this.ctx.waitUntil(needsYouChanged(this.env));
     return true;
   }

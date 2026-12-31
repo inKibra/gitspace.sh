@@ -21,6 +21,7 @@ import { accountObject } from './account-objects.js';
 import { assistantCaller, runAssistantCalls, type AssistantActor, type AssistantCall as ProcedureCall } from './assistant-caller.js';
 import { makeChange, type ChangeOutcome } from './assistant-changes.js';
 import { assistantPrompt, type AssistantTask } from './assistant-tasks.js';
+import { AssistantPlugins, FindPluginToolsSchema, UsePluginToolSchema, type PluginsSeen } from './assistant-plugins.js';
 import { ASSISTANT_ARGS_CHARACTERS, type AssistantCall } from './assistant-thread.js';
 import { base64url } from './github-api.js';
 import type { GhostAgentRequest } from './ghost.js';
@@ -34,6 +35,8 @@ export const ASSISTANT_RESULT_BYTES = 24_576;
 const FOUND_TOOLS = 8;
 /** Characters of a change's reason that are kept. */
 const WHY_CHARACTERS = 300;
+/** What the `tool` of a change that a plugin made begins with; the plugin follows. */
+export const PLUGIN_CHANGE = 'plugin:';
 
 /** What is told of what the assistant's tools did, by the thread or the chat its answer is for. */
 export interface AssistantLedger {
@@ -58,6 +61,8 @@ export interface AssistantTools {
   /** The changes suggested, or made, so far, in order. */
   suggestions: AssistantSuggested[];
   changes: AssistantMade[];
+  /** What came from the asker's plugins so far. */
+  plugins: PluginsSeen;
   run(call: ToolCall): Promise<AssistantToolResult>;
 }
 
@@ -189,6 +194,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
   const suggestions: AssistantSuggested[] = [];
   const made: AssistantMade[] = [];
   const newNonce = () => base64url(crypto.getRandomValues(new Uint8Array(16)));
+  const plugins = makes ? new AssistantPlugins(env, actor, grant.scope) : null;
   const record = async (tool: string, args: unknown, outcome: AssistantCall['outcome'], text: string): Promise<AssistantToolResult> => {
     await ledger.recordCall(principalId, { tool, args, outcome, resultBytes: new TextEncoder().encode(text).byteLength, runId: null });
     return { text: cutResult(text), isError: outcome !== 'ok' };
@@ -205,6 +211,10 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       ? { name: change, description: 'Make a change the asker asked for, at once and as them: a GitSpace tool found with find_changes, and its arguments, each read with call_tool rather than guessed. Says whether it was made, waits for their passkey, was refused or failed. Never put a secret value in it.', parameters: runtimeToolParameters(ChangeSchema) }
       : { name: change, description: 'Suggest a change for the asker to make themselves: a GitSpace tool found with find_changes, and its arguments, each read with call_tool rather than guessed. It is checked and handed to the asker, and never made by you. Never put a secret value in it.', parameters: runtimeToolParameters(ChangeSchema) },
     ...(searchChat === undefined ? [] : [{ name: 'search_chat', description: 'Search the whole of this person\'s chat with you, for older questions and answers than the ones you were given. Returns the newest exchanges that have every word of the query, with their dates.', parameters: runtimeToolParameters(SearchChatSchema) }]),
+    ...(plugins === null ? [] : [
+      { name: 'find_plugin_tools', description: 'Search the tools of the plugins the asker connected to GitSpace (such as Linear, Sentry or a calendar), theirs and the team\'s, by words of what you want to do or a plugin\'s name. Returns the plugins there are, with whose login each uses or why it doesn\'t work now, and the best matching tools with their inputSchema and whether they change something.', parameters: runtimeToolParameters(FindPluginToolsSchema) },
+      { name: 'use_plugin_tool', description: 'Use a plugin\'s tool found with find_plugin_tools, with that plugin\'s login. One that changes something acts at once: use it only for what the asker asked for.', parameters: runtimeToolParameters(UsePluginToolSchema) },
+    ]),
   ];
   /** Builds a compact pruned schema when an exact-name match's full JSON Schema exceeds ASSISTANT_RESULT_BYTES (e.g. the 131 KiB gitspace_runtime_session union). */
   function compactSchemaSummary(entry: CatalogEntry): Record<string, unknown> {
@@ -476,11 +486,47 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     const where = outcome.workspace === null ? '' : ` projectId ${outcome.workspace.projectId}, workspaceId ${outcome.workspace.workspaceId}.`;
     return record(change, kept, 'ok', `Made: ${title}.${where} GitSpace adds a line with this change and its link under your answer.`);
   }
+  /** Keeps change `title` of a plugin as it begins. */
+  async function pluginChange(plugin: string, title: string, why: string, args: string): Promise<AssistantMade> {
+    const one: AssistantMade = { nonce: newNonce(), tool: `${PLUGIN_CHANGE}${plugin}`, argsJson: args.length <= ASSISTANT_ARGS_CHARACTERS ? args : '{}', title, why: why.slice(0, WHY_CHARACTERS), outcome: null, task: null };
+    made.push(one);
+    await ledger.keep?.(one);
+    return one;
+  }
+  /** A Slack account that isn't linked to its person uses no login of theirs. Told as a change that was refused, so that
+   * they are offered the link, once. */
+  async function offerLink(reason: string): Promise<void> {
+    if (made.some(({ tool }) => tool === PLUGIN_CHANGE)) return;
+    const one = await pluginChange('', 'Using your plugins', '', '{}');
+    one.outcome = { status: 'refused', reason };
+    await ledger.keep?.(one);
+  }
+  async function findPluginTools(raw: unknown): Promise<AssistantToolResult> {
+    const parsed = FindPluginToolsSchema.safeParse(raw);
+    if (!parsed.success || plugins === null) return { text: 'find_plugin_tools takes a query.', isError: true };
+    const { status, text, unlinked } = await plugins.find(parsed.data.query);
+    if (unlinked) await offerLink(text);
+    return record('find_plugin_tools', parsed.data, status, text);
+  }
+  async function usePluginTool(raw: unknown): Promise<AssistantToolResult> {
+    const parsed = UsePluginToolSchema.safeParse(raw);
+    if (!parsed.success || plugins === null) return { text: 'use_plugin_tool takes plugin, tool, arguments and why.', isError: true };
+    const { plugin, tool, why } = parsed.data, before = made.length;
+    const { status, text, unlinked } = await plugins.use(parsed.data, async (title) => { await pluginChange(plugin, title, why, JSON.stringify(parsed.data.arguments ?? {})); });
+    if (unlinked) await offerLink(text);
+    else for (const change of made.slice(before)) {
+      change.outcome = status === 'ok' ? { status: 'done', workspace: null } : { status, reason: text };
+      await ledger.keep?.(change);
+    }
+    // The ledger keeps which tool was used, not what was said to it.
+    return record('use_plugin_tool', { plugin, tool }, status, text);
+  }
 
   return {
     definitions,
     suggestions,
     changes: made,
+    plugins: plugins?.seen ?? { used: [], keepPrivate: false },
     async run(call) {
       const args = argumentsOf(call.arguments);
       if (call.name === 'find_tools') return search('find_tools', readable, args);
@@ -490,6 +536,8 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       if (call.name === 'read_skill') return readSkill(args);
       if (call.name === 'find_changes') return search('find_changes', changes(), args);
       if (call.name === change) return makes ? makeTheChange(args) : suggestChange(args);
+      if (call.name === 'find_plugin_tools' && plugins !== null) return findPluginTools(args);
+      if (call.name === 'use_plugin_tool' && plugins !== null) return usePluginTool(args);
       if (call.name === 'search_chat' && searchChat !== undefined) {
         const parsed = SearchChatSchema.safeParse(args);
         return parsed.success ? record('search_chat', {}, 'ok', searchChat(parsed.data.query)) : { text: 'search_chat takes a query.', isError: true };

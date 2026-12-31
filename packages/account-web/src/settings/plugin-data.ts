@@ -9,8 +9,9 @@ import { placeOf, placeSaid, switchesOf, type Place } from './on-in.js';
 import { refusalOf } from './team-kit.js';
 
 /** A plugin the viewer sees: their own (`mine`) or the team's. `key`: its row's address, since the two may share an id.
- * `grants`: what decides in each of the viewer's projects, by project id; none where it was never turned on. */
-export interface Plugin { key: string; connection: McpConnectionRpcView; mine: boolean; grants: ReadonlyMap<string, ProjectMcpGrantRpcView> }
+ * `assistant`: their assistant uses it, a plugin of their own. `grants`: what decides in each of the viewer's projects, by
+ * project id; none where it was never turned on. */
+export interface Plugin { key: string; connection: McpConnectionRpcView; mine: boolean; assistant: boolean; grants: ReadonlyMap<string, ProjectMcpGrantRpcView> }
 export const pluginKey = ({ scope, id }: Pick<McpConnectionRpcView, 'scope' | 'id'>): string => `${scope === 'personal' ? 'mine' : 'team'}:${id}`;
 
 /** Where a plugin is on in a project; null where nobody set it, so it is off. */
@@ -27,17 +28,20 @@ type Projects = readonly { id: string; name: string }[];
 async function readPlugins(projects: Projects): Promise<Plugin[]> {
   const connections = await valueOf(rpcClient.mcp.connections.list({}));
   const personal = connections.some(({ scope }) => scope === 'personal');
+  // Read beside the grants; without an own plugin there is nothing to keep.
+  const assistant = personal ? valueOf(rpcClient.mcp.assistant.get({})) : Promise.resolve({ kept: [] });
   const grants = await Promise.all(projects.map(async ({ id: projectId }) => {
     const [all, own] = await Promise.all([valueOf(rpcClient.mcp.grants.list({ projectId })), personal ? valueOf(rpcClient.mcp.grants.own({ projectId })) : []]);
     return { projectId, all, own };
   }));
+  const { kept } = await assistant;
   return connections.map((connection): Plugin => {
     const mine = connection.scope === 'personal';
     const decides = grants.flatMap(({ projectId, all, own }) => {
       const grant = (mine ? own.find(({ connectionId }) => connectionId === connection.id) : undefined) ?? all.find(({ connectionId }) => connectionId === connection.id);
       return grant ? [[projectId, grant] as const] : [];
     });
-    return { key: pluginKey(connection), connection, mine, grants: new Map(decides) };
+    return { key: pluginKey(connection), connection, mine, assistant: mine && !kept.includes(connection.id), grants: new Map(decides) };
   });
 }
 
@@ -61,6 +65,8 @@ export interface PluginData {
   ask: OfflineAsk | null;
   forgetAsk(): void;
   setEnabled(plugin: Plugin, enabled: boolean): void;
+  /** Lets the viewer's assistant use a plugin of their own, or keeps it from it. */
+  setAssistant(plugin: Plugin, on: boolean): void;
   setTools(plugin: Plugin, policy: ComposioToolPolicy, done: string): void;
   /** Makes any other change to plugin `key`, says `done` on the page's line, and answers its refusal. */
   run(key: string, operation: string, work: () => Promise<void>, done: string | null, undo?: () => Promise<void>): Promise<string | null>;
@@ -171,6 +177,14 @@ export function usePlugins(projects: Projects, { said, failed }: { said(text: st
       const on = projects.filter(({ id }) => onProjects(plugin).has(id)).map(({ name }) => name);
       const back = on.length === 0 ? 'is on nowhere until you pick a project' : `is back on in ${on.length > 2 ? `${on.length} projects` : on.join(' and ')}`;
       void run(key, `Turn ${connection.label} ${enabled ? 'on' : 'off'}`, () => writeEnabled(key, enabled), enabled ? `${connection.label} ${back}.` : `${connection.label} is off everywhere.`, () => writeEnabled(key, !enabled));
+    },
+    setAssistant(plugin, on) {
+      const { key, connection } = plugin;
+      const write = async (to: boolean) => {
+        const { kept } = await saved(rpcClient.mcp.assistant.set({ connectionId: connection.id, on: to }));
+        patch(key, (now) => ({ ...now, assistant: !kept.includes(connection.id) }));
+      };
+      void run(key, 'Change what your assistant uses', () => write(on), on ? `Your assistant uses ${connection.label}.` : `Your assistant no longer uses ${connection.label}.`, () => write(!on));
     },
     setTools(plugin, policy, done) {
       const { key, connection } = plugin;

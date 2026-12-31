@@ -11,10 +11,11 @@ import { PluginsSettings } from './plugins.js';
 
 const rpc = vi.hoisted(() => ({
   list: vi.fn(), create: vi.fn(), remove: vi.fn(), setEnabled: vi.fn(), signIn: vi.fn(), test: vi.fn(), grants: vi.fn(), own: vi.fn(), put: vi.fn(), discover: vi.fn(),
-  setup: vi.fn(), catalog: vi.fn(), authorize: vi.fn(), tools: vi.fn(), updateTools: vi.fn(), disconnect: vi.fn(),
+  setup: vi.fn(), catalog: vi.fn(), authorize: vi.fn(), tools: vi.fn(), updateTools: vi.fn(), disconnect: vi.fn(), assistant: vi.fn(), setAssistant: vi.fn(),
 }));
 vi.mock('../rpc-client.js', () => ({ rpcClient: { mcp: {
   discover: rpc.discover, connections: { list: rpc.list, create: rpc.create, delete: rpc.remove, setEnabled: rpc.setEnabled, signIn: rpc.signIn, test: rpc.test }, grants: { list: rpc.grants, own: rpc.own, put: rpc.put },
+  assistant: { get: rpc.assistant, set: rpc.setAssistant },
   composio: { setup: { get: rpc.setup }, catalog: rpc.catalog, authorize: rpc.authorize, tools: rpc.tools, updateTools: rpc.updateTools, disconnect: rpc.disconnect },
 } } }));
 const session = vi.hoisted(() => ({ led: ['riverbend'] }));
@@ -53,6 +54,8 @@ const change = (input: { scope: string; connectionId: string; expectedRevision: 
 let root: Root;
 let container: HTMLDivElement;
 const opened = { location: { href: '' }, close: vi.fn() };
+/** The viewer's own plugins their assistant doesn't use. */
+let kept: string[];
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   if (!('getAnimations' in Element.prototype)) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
@@ -70,6 +73,12 @@ beforeEach(() => {
   rpc.list.mockImplementation(async () => ok(connections));
   rpc.grants.mockImplementation(async ({ projectId }: { projectId: string }) => ok([...grants].filter(([key]) => key.startsWith(`team/${projectId}/`)).map(([, value]) => value)));
   rpc.own.mockImplementation(async ({ projectId }: { projectId: string }) => ok([...grants].filter(([key]) => key.startsWith(`personal/${projectId}/`)).map(([, value]) => value)));
+  kept = [];
+  rpc.assistant.mockImplementation(async () => ok({ kept }));
+  rpc.setAssistant.mockImplementation(async ({ connectionId, on }: { connectionId: string; on: boolean }) => {
+    kept = on ? kept.filter((id) => id !== connectionId) : [...kept, connectionId];
+    return ok({ kept });
+  });
   rpc.put.mockImplementation(async (input: { scope: 'team' | 'personal'; projectId: string; connectionId: string; expectedRevision: number; enabled: boolean; projectSpaceEnabled: boolean; workspacesEnabled: boolean; confirmOffline?: boolean }) => {
     const target = connections.find(({ scope, id }) => scope === input.scope && id === input.connectionId)?.target;
     if (input.enabled && target?.kind === 'machine' && !input.confirmOffline) return refused(rpcErrors.mcpHostOffline({ connectionId: input.connectionId, machineId: target.machineId, reason: 'Unavailable: Shop mini is offline' }));
@@ -158,6 +167,22 @@ it('a Member sees their own plugins and the team’s that are on in their projec
   await click('Undo');
   expect(rpc.put).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false, expectedRevision: 1 }));
   expect(line()).toContain('Undone.');
+});
+
+it('keeps a plugin of the viewer’s own from their assistant and gives it back, and asks that of no team plugin', async () => {
+  await render('member', 'yours');
+  await press(row('team:github'));
+  expect(panel()?.textContent).not.toContain('Your assistant');
+  await press(row('mine:linear'));
+  const use = () => switchFor('Use it in Slack and ⌘K');
+  expect(use()?.getAttribute('aria-checked')).toBe('true');
+  await press(use());
+  expect(kept).toEqual(['linear']);
+  expect(use()?.getAttribute('aria-checked')).toBe('false');
+  expect(line()).toContain('Your assistant no longer uses Linear.');
+  await click('Undo');
+  expect(kept).toEqual([]);
+  expect(use()?.getAttribute('aria-checked')).toBe('true');
 });
 
 it('a Lead turns the team’s plugins on and off in their project only, and finds the ones that are off by name', async () => {

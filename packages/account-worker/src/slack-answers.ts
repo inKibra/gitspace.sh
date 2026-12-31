@@ -18,6 +18,7 @@ import { SLACK_LINK_TTL_MS } from '@gitspace/protocol/slack';
 import { accountObject } from './account-objects.js';
 import { askAssistant, extractPrNumbers, type AssistantReply } from './assistant.js';
 import type { AssistantMade } from './assistant-agent.js';
+import { PLUGIN_CHANGE } from './assistant-tools.js';
 import { workspacePage, type AssistantTask } from './assistant-tasks.js';
 import { assistantThread, type AssistantSlackView, type AssistantThreadKey } from './assistant-thread.js';
 import { acrossRelease } from './release-worker.js';
@@ -127,7 +128,7 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
       privateText = parts.join('\n\n') || null;
       text = split.publicText;
     }
-    const made = await changesMade(env, reply.changes, { teamId: message.teamId, channel: message.channel, threadTs, user, direct, linked: asker.by === 'link' });
+    const made = await changesMade(env, reply.changes, { teamId: message.teamId, channel: message.channel, threadTs, user, direct, linked: asker.by === 'link', pluginsAlone: !direct && reply.pluginsAlone === true });
     if (made.own.length > 0) privateText = [privateText, ...made.own].filter((part) => part !== null).join('\n\n');
     if (made.lines.length > 0) text = `${text}\n\n${made.lines.join('\n')}`;
     sent = { key, tasks: reply.changes.flatMap(({ outcome, task }) => outcome?.status === 'done' && task !== null ? [task] : []) };
@@ -179,15 +180,17 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
  * the thread, and what only the asker reads (`own`). What failed is told only when nothing was done: the model says why,
  * and often took another way. A passkey confirmation is told in the thread once it is made, and a workspace's milestones
  * follow in a channel's thread. */
-async function changesMade(env: Env, changes: readonly AssistantMade[], place: { teamId: string; channel: string; threadTs: string; user: string; direct: boolean; linked: boolean }): Promise<{ lines: string[]; own: string[] }> {
+async function changesMade(env: Env, changes: readonly AssistantMade[], place: { teamId: string; channel: string; threadTs: string; user: string; direct: boolean; linked: boolean; pluginsAlone: boolean }): Promise<{ lines: string[]; own: string[] }> {
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const { channel, threadTs, user, direct } = place;
   const lines: string[] = [], own: string[] = [], failed: string[] = [];
-  for (const { title, outcome, task } of changes) {
+  for (const { tool, title, outcome, task } of changes) {
+    // What a plugin of the asker's own did goes with the answer that only they read.
+    const alone = place.pluginsAlone && tool.startsWith(PLUGIN_CHANGE);
     if (outcome?.status === 'done') {
       const { workspace } = outcome;
       const link = workspace === null ? null : `<${workspacePage(env, workspace)}|Open it in GitSpace>`;
-      lines.push(task !== null ? `Sent to the workspace's agent. ${link}. I post here when its turn ends or it stops to ask.` : `Done: ${escaped(title)}.${link === null ? '' : ` ${link}.`}`);
+      (alone ? own : lines).push(task !== null ? `Sent to the workspace's agent. ${link}. I post here when its turn ends or it stops to ask.` : `Done: ${escaped(title)}.${link === null ? '' : ` ${link}.`}`);
       if (!direct && workspace !== null) await vault.slackSubscribeThread({ channelId: channel, threadTs, projectId: workspace.projectId, workspaceIds: [workspace.workspaceId] }).catch(() => undefined);
     } else if (outcome?.status === 'confirm') {
       const { confirmation } = outcome;
@@ -195,11 +198,11 @@ async function changesMade(env: Env, changes: readonly AssistantMade[], place: {
       const until = Math.floor(Date.parse(confirmation.expiresAt) / 1000);
       (direct ? lines : own).push(`${escaped(confirmation.change)} needs your passkey: <${escaped(confirmation.url)}|confirm it in GitSpace> by <!date^${until}^{time}|${confirmation.expiresAt}>. I'll say here how it went.`);
       if (!direct) lines.push(`${escaped(confirmation.change)} waits for <@${user}>'s passkey.`);
-    } else if (outcome !== null) failed.push(`Not done: ${escaped(title)}. ${escaped(outcome.reason.slice(0, REASON_CHARACTERS))}`);
+    } else if (outcome !== null && !alone) failed.push(`Not done: ${escaped(title)}. ${escaped(outcome.reason.slice(0, REASON_CHARACTERS))}`);
   }
   if (failed.length > 0 && !place.linked) {
     const linkUrl = await vault.slackLinkOfferUrl(place.teamId, user).catch(() => null);
-    if (linkUrl !== null) (direct ? lines : own).push(`GitSpace makes changes only for a Slack account you linked yourself. <${escaped(linkUrl)}|Link yours once> (the link works for ${SLACK_LINK_TTL_MS / 60_000} minutes), then ask again.`);
+    if (linkUrl !== null) (direct ? lines : own).push(`GitSpace makes changes and uses your plugins only for a Slack account you linked yourself. <${escaped(linkUrl)}|Link yours once> (the link works for ${SLACK_LINK_TTL_MS / 60_000} minutes), then ask again.`);
   }
   return { lines: lines.length === 0 ? failed : lines, own };
 }

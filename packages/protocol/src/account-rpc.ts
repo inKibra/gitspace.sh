@@ -267,6 +267,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'mcp.connections.status': 'cloud',
   'mcp.connections.signIn': 'cloud',
   'mcp.connections.test': 'cloud',
+  'mcp.assistant.get': 'cloud',
+  'mcp.assistant.set': 'cloud',
   'mcp.composio.setup.get': 'cloud',
   'mcp.composio.setup.put': 'cloud',
   'mcp.composio.setup.delete': 'cloud',

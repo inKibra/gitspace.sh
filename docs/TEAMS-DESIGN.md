@@ -593,6 +593,10 @@ resources a turn uses.
     sends to a workspace reports its end back to the thread. An app that posts as a person who linked their account
     counts as that person; every other bot is ignored. In Cmd+K it is the same. An MCP client gets the change as a
     suggestion and makes it with its own call.
+  - **Plugins.** In Slack and Cmd+K it also uses the asker's plugins: their own, but for those they keep from it in
+    Settings (`mcp.assistant.set`), then the team's that are on in a project of theirs. A tool that changes something
+    gets a line like any change. In a channel, an answer that used a plugin of the asker's own goes to them alone,
+    unless they said it may be shared; an account known by its email alone uses none.
   - **Older installs.** An app made from the manifest before the assistant lacks the history scopes: it answers
     mentions only, in fixed sentences, and the Owners and Admins get a Needs-you row to update the app and reinstall.
     An app made before channel reading holds every scope but not the two channel events, which GitSpace cannot see

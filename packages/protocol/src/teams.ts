@@ -687,6 +687,8 @@ export const PROCEDURE_POLICY = {
   'mcp.connections.status': personal,
   'mcp.connections.signIn': personal,
   'mcp.connections.test': personal,
+  'mcp.assistant.get': personal,
+  'mcp.assistant.set': personal,
   'mcp.composio.setup.get': view,
   'mcp.composio.setup.put': { account: 'account.connections' },
   'mcp.composio.setup.delete': { account: 'account.connections' },

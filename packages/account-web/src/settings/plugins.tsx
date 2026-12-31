@@ -295,6 +295,10 @@ function PluginPanel({ item, projects, project, data, manages, machine, away, ma
       {connection.enabled && !projects.some(({ id }) => mayTurnOn(id)) ? <Hint>A Lead of a project can turn it on or off there.</Hint> : null}
       {twin ? <Hint>The team connects this app too. When you message an agent, yours is used.</Hint> : null}
     </PanelSection>
+    {mine && connection.enabled && connection.target.kind !== 'machine' && transport.type !== 'stdio' ? <PanelSection title="Your assistant">
+      <Switch label="Use it in Slack and ⌘K" checked={plugin.assistant} disabled={busy} onToggle={() => data.setAssistant(plugin, !plugin.assistant)} />
+      <Hint>When you ask GitSpace something there, it can use {label} with your login. In a Slack channel only you see what comes from it.</Hint>
+    </PanelSection> : null}
     {transport.type === 'composio' ? <PluginTools plugin={plugin} manages={manages} data={data} /> : null}
     <PanelSection title="Details">
       <Summary rows={[

@@ -108,6 +108,17 @@ Questions about what is waiting on you, how a named workspace or project is goin
 
 The assistant runs on the inference profile and model an Owner or Admin chose for it in **Settings › Inference**, under the list of profiles. Until then it uses the team's default profile and its Main model (else Fast). Your own provider accounts don't count. Without an available model, it says so: an Owner or Admin connects a provider in **Settings › Inference**.
 
+## Use your plugins
+
+In your chat (⌘K) and in Slack, the assistant also uses your plugins, such as Linear, Sentry or a calendar: "what is open for me in Linear?", "add this to the launch board". It uses the ones you connected yourself first, then the team's that are on in one of your projects. Of two for the same service, yours is used.
+
+- **It says whose login it used:** the answer ends with "From Linear (your login)".
+- **What changes something in the app** is listed under the answer, like any [change](#changes). The groups of tools you turned off for a plugin stay off.
+- **In a Slack channel,** what comes from a plugin of your own goes to you alone, unless you say it may be shared there. In Slack you need an account you linked yourself.
+- **To keep one from it,** open the plugin under **Settings**, on your own **Plugins** page, and turn off **Use it in Slack and ⌘K**. Agents in workspaces are not affected.
+
+If a login ran out, the assistant gives you the link to sign in again. Plugins that run on a computer work only for agents in workspaces. Over MCP the assistant doesn't use plugins.
+
 ## Changes
 
 Ask for a change and the assistant makes it: start a workspace, reopen one, send its agent a message, rename a project. It is made as you, so your permissions apply, and the audit log records it as yours.

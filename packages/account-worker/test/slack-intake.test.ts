@@ -13,7 +13,7 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_EVENTS, SLACK_ASSISTANT_VIEW_SCOPES, SLACK_CHANNEL_EVENTS } from '@gitspace/protocol/slack';
 import { needsYouFor } from '../src/account-needs-you-rpc.js';
 import { assistantThread, type AssistantThreadKey } from '../src/assistant-thread.js';
-import { project, teamModel, threadObject, workspace, type AgentReply } from './assistant-fixtures.js';
+import { connection, orderBoard, project, teamModel, threadObject, workspace, type AgentReply } from './assistant-fixtures.js';
 import { network } from './network.js';
 
 const API = 'https://slack.com/api';
@@ -250,6 +250,35 @@ describe('@GitSpace in direct messages, channels and group DMs (A5)', () => {
     expect(seen.posts[0]?.text).toContain('Not done: ');
     expect(seen.replies.map((reply) => reply.text)).toEqual([expect.stringContaining('|Link yours once>')]);
     expect(await nameOf(projectId, oven)).toBe('oven');
+  });
+
+  it('uses a plugin of the asker\'s own for them alone, for everyone once they say so, and for nobody whose Slack account isn\'t linked', async () => {
+    const { maya, theo, email, signingSecret } = await setUp();
+    const seen = slackApi({ email, granted: ALL_SCOPES });
+    await install(theo);
+    const url = `https://orders-${crypto.randomUUID()}.example/mcp`, board = orderBoard(url);
+    const plugin = await connection(maya, 'Order board', url);
+    const add = (what: string, share?: boolean) => (): AgentReply => ({ calls: [{ name: 'use_plugin_tool', arguments: { plugin, tool: 'create_order', arguments: { what }, why: 'You asked for it.', ...(share === undefined ? {} : { share }) } }] });
+
+    await teamModel('other', [add('a tart'), () => ({ text: 'I could not reach your orders.' })]);
+    await deliver(signingSecret, 'Ev1', channelMention('329.1', 'order a tart'));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 20_000 });
+    expect(board.orders).toEqual(['two rye loaves']);
+    expect(seen.replies.map((reply) => reply.text)).toEqual([expect.stringContaining('|Link yours once>')]);
+
+    await link(maya);
+    await teamModel('other', [add('a tart'), () => ({ text: 'The tart is ordered, beside the rye loaves.' })]);
+    await deliver(signingSecret, 'Ev2', channelMention('329.2', 'order a tart'));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 20_000 });
+    expect(board.orders).toEqual(['two rye loaves', 'a tart']);
+    expect(seen.replies[1]?.text).toBe('The tart is ordered, beside the rye loaves.\n\n_From Order board (your login)._\n\nDone: Order board: create order.');
+    expect(seen.posts[1]?.text).toBe('I sent the answer to you alone, above: it comes from your own Order board. Tell me to share it here if everybody may see it.');
+
+    await teamModel('other', [add('a flan', true), () => ({ text: 'The flan is ordered.' })]);
+    await deliver(signingSecret, 'Ev3', channelMention('329.3', 'order a flan and tell everyone'));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(3), { timeout: 20_000 });
+    expect(seen.replies).toHaveLength(2);
+    expect(seen.posts[2]?.text).toBe('The flan is ordered.\n\n_From Order board (your login)._\n\nDone: Order board: create order.');
   });
 
   it('answers an app that posts as a person who linked their account, and no other bot', async () => {

@@ -3,6 +3,7 @@
 // answered with an intent and the agent's with the next scripted reply. Every secret-shaped value is made at run time.
 import { env, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { createMcpHandler, Server, type ListToolsResult } from '@modelcontextprotocol/server';
 import { parse, stringify } from 'devalue';
 import { http, HttpResponse } from 'msw';
 import { expect, vi } from 'vitest';
@@ -12,6 +13,7 @@ import { browser } from './fixtures/passkeys.js';
 import { network } from './network.js';
 import { actAs } from './principals.js';
 import { tenantRootPrivateKey } from './setup.js';
+import { principalObject } from '../src/account-objects.js';
 import { assistantThreadId, assistantThreadName, type AssistantThreadDO, type AssistantThreadKey } from '../src/assistant-thread.js';
 
 export const vault = () => env.CREDENTIALS.getByName(env.ACCOUNT_ID);
@@ -54,6 +56,36 @@ export async function workspace(projectId: string, name: string): Promise<string
   await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).putWorkspace({ id, projectId, kind: 'worktree', name, branch: name, phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putWorkspaceLocation(id, projectId);
   await vi.waitFor(async () => expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).viewerDirectory({ principalId: env.ACCOUNT_ID, accountRole: 'owner' })).directory.workspaces.map((entry) => entry.id)).toContain(id));
+  return id;
+}
+
+/** An order board at `url`, a plugin's server: `list_orders` only reads, `create_order` adds one to `orders`. */
+export function orderBoard(url: string): { orders: string[] } {
+  const orders = ['two rye loaves'];
+  const handler = createMcpHandler(() => {
+    const server = new Server({ name: 'order-board', version: '1.0.0' }, { capabilities: { tools: {} } });
+    const tools: ListToolsResult['tools'] = [
+      { name: 'list_orders', description: 'Lists the open orders.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      { name: 'create_order', description: 'Adds an order.', inputSchema: { type: 'object', properties: { what: { type: 'string' } } } },
+    ];
+    server.setRequestHandler('tools/list', async () => ({ tools }));
+    server.setRequestHandler('tools/call', async ({ params }) => {
+      if (params.name === 'create_order') orders.push(z.object({ what: z.string() }).parse(params.arguments).what);
+      return { content: [{ type: 'text', text: `Open orders: ${orders.join(', ')}` }] };
+    });
+    return server;
+  });
+  network.use(http.all(url, async ({ request }) => {
+    const { status, headers, body } = await handler.fetch(new Request(request.url, { method: request.method, headers: request.headers, body: await request.arrayBuffer() }));
+    return new HttpResponse(body, { status, headers });
+  }));
+  return { orders };
+}
+/** A connection called `label` to the server at `url`: `owner`'s own, or the team's, on in `projectId`. */
+export async function connection(owner: string, label: string, url: string, projectId: string | null = null): Promise<string> {
+  const id = `${label.toLowerCase().replaceAll(' ', '-')}-${crypto.randomUUID()}`, principalId = owner === 'team' ? env.ACCOUNT_ID : owner;
+  await principalObject(env.USER_MCP_CONNECTIONS, principalId).create(principalId, owner === 'team' ? 'team' : 'personal', { id, label, enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url, headers: [] }, timeoutMs: 5_000 });
+  if (projectId !== null) await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).putMcpGrant({ connectionId: id, enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0, createdBy: env.ACCOUNT_ID });
   return id;
 }
 
