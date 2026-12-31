@@ -35,7 +35,7 @@ function checkouts(rootPath: string, rootFiles = rootPath, revision: Environment
     projectId: (spaceId) => spaceId === 'space-a' ? 'project-a' : null,
     list: () => ['space-a'],
     use: async () => {},
-    environmentRevision: async (projectId) => projectId === 'project-a' ? revision : null,
+    environmentRevision: async (projectId) => projectId === 'project-a' ? { revision, variables: {} } : null,
     signedCallers: async (projectId) => projectId === 'project-a' ? signedCallers : null,
   };
 }

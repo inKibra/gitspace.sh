@@ -193,7 +193,7 @@ export function ProjectEnvironment({ projectId, projectName, access, proposesLib
   const closed = (): void => { setDialog(null); void load(); };
   return <PageCanvas>
     <PageHeader kicker={`${projectName} · Project settings`} title="Environment"
-      description={`How to work on ${projectName}, its command environment and its signed callers, saved as numbered revisions. Every revision keeps its diff, and Roll back saves an earlier one again as a new revision. The sites agents may open are under Project settings › Sites.`} actions={change} />
+      description={`How to work on ${projectName}, its command environment and its signed callers, saved as numbered revisions. Every revision keeps its diff, and Roll back saves an earlier one again as a new revision. The sites agents may open are under Project settings › Sites & test people.`} actions={change} />
     <div className="flex flex-col gap-8">
       {error ? <div className="flex flex-col items-start gap-2"><FlowError>{error}</FlowError><Button variant="ghost" size="compact" onClick={() => void load()}>Retry</Button></div> : null}
       {view === null ? error ? null : <Hint>Loading revisions…</Hint> : <>

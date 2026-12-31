@@ -11,6 +11,7 @@ import { checkoutTerminalEnvironment, prepareWorkspaceTempDir, workspaceCommandE
 const roots: string[] = [];
 /** What the cloud answers `project.environment.revision` with; null: the project has no saved revision. */
 let revision: EnvironmentRevisionTerminal | null = null;
+let variables: Record<string, string> = {};
 const asked: string[] = [];
 /** The environment of the last command the tool ran. */
 let ran: Record<string, string> | undefined;
@@ -24,7 +25,7 @@ const options: MachineToolOptions = {
     });
     return promise;
   },
-  environmentRevision: async projectId => { asked.push(projectId); return revision; },
+  environmentRevision: async projectId => { asked.push(projectId); return { revision, variables }; },
 };
 
 async function checkout(bundle: string | null) {
@@ -128,6 +129,16 @@ test('bash runs with the workspace command environment: the machine variables it
     expect(ran).toEqual(await workspaceCommandEnvironment({ roots: { workspace: root, firstRepository: root }, revision, projectId: 'project', workspaceId: 'workspace' }));
     expect(ran).toMatchObject({ BUNDLE_MODE: 'revision', GITSPACE_MACHINE_PLATFORM: `${process.platform}-${process.arch}` });
   } finally { delete process.env.GITSPACE_MACHINE_TOOLS; }
+});
+
+test('commands get the variables the account gives the workspace, and the project\'s own terminal goes over them', async () => {
+  const root = await checkout(null);
+  variables = { GOOGLE_CLIENT_ID: 'workspace.pretend', GOOGLE_ISSUER: 'https://crumb.example/pretend-google/workspace' };
+  try {
+    expect(await bash(root, 'echo "$GOOGLE_CLIENT_ID $GOOGLE_ISSUER"')).toBe('Exit code: 0\nworkspace.pretend https://crumb.example/pretend-google/workspace\n');
+    revision = { n: 5, terminal: { env: { GOOGLE_ISSUER: 'https://accounts.google.com' } } };
+    expect(await bash(root, 'echo "$GOOGLE_CLIENT_ID $GOOGLE_ISSUER"')).toBe('Exit code: 0\nworkspace.pretend https://accounts.google.com\n');
+  } finally { variables = {}; }
 });
 
 test('workspaceCommandEnvironment injects Space API and OIDC URLs (preferring loopback broker when configured)', async () => {

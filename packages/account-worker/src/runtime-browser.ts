@@ -858,7 +858,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (levelOn(await options.sitesInChrome(owner, sites)) >= needed) throw new Error(`${host} is open to you already on Chrome "${browser.name}": use web_browser with source "relay" and pairingId ${browser.pairingId}.`);
     if (project >= 0 && project < needed) {
       const leads = await options.siteApprovers(conversationId);
-      if (leads !== null) throw new Error(`This project allows agents only to ${project === 0 ? 'look at' : 'click and type on'} ${host}. ${leads} can change that in Project settings › Sites: tell the user, or go on in the cloud browser (source "headless").`);
+      if (leads !== null) throw new Error(`This project allows agents only to ${project === 0 ? 'look at' : 'click and type on'} ${host}. ${leads} can change that in Project settings › Sites & test people: tell the user, or go on in the cloud browser (source "headless").`);
     }
     return { host, level: args.level, reason: args.reason, callId, browser: browser.name, owner: browser.owner };
   }

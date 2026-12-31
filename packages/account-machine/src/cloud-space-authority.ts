@@ -30,7 +30,7 @@ import {
 } from '@gitspace/protocol';
 import { hashBytes, verifiedBytes, type BlobHash, type DataWorkspace, type StreamingBlobStore } from './checkpoint-blobs.js';
 import type { EffectiveSecretMetadata } from '@gitspace/protocol/rpc-contract';
-import { EnvironmentRevisionTerminalSchema, type EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
+import { EnvironmentRevisionTerminalSchema, WorkspaceEnvironmentSchema, type WorkspaceEnvironment } from '@gitspace/protocol/environment-revisions';
 import { cloudResponseRay, withCloudRequestDiagnostics, type UploadDiagnostics } from './cloud-request-diagnostics.js';
 import { EnvironmentError, EnvironmentFailureSchema, ProjectMachineProfilesSchema, ServiceTokenGrantSchema, SignedCallersSchema, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleMutation, type LifecycleState, type LifecycleRunLog, type ProjectMachineProfile, type ServiceIngressGroup, type ServiceTokenGrant, type ServiceTokenRequest } from '@gitspace/protocol-environment';
 
@@ -488,9 +488,13 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
     return this.call('project.environment.runLog', { projectId, spaceId, runId, offset });
   }
 
-  /** The project's current saved Environment revision's command environment; null while the project has none. */
-  async environmentRevision(projectId: string): Promise<EnvironmentRevisionTerminal | null> {
-    return EnvironmentRevisionTerminalSchema.nullable().parse(await this.call('project.environment.revision', { projectId }));
+  /** The command environment of the project's current saved Environment revision (null while the project has none), and
+   * the variables GitSpace gives commands of the workspace. An account whose Worker went back a release answers the
+   * revision alone. */
+  async environmentRevision(projectId: string, workspaceId: string): Promise<WorkspaceEnvironment | null> {
+    const answer = await this.call('project.environment.revision', { projectId, workspaceId });
+    const both = WorkspaceEnvironmentSchema.safeParse(answer);
+    return both.success ? both.data : { revision: EnvironmentRevisionTerminalSchema.nullable().parse(answer), variables: {} };
   }
 
   /** The current versions of the machine profiles the project's current saved revision names; null while it has none. */

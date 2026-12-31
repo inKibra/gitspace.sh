@@ -12,7 +12,7 @@ import { workspaceCommandEnvironment } from '@gitspace/runtime-machine';
 import { gitPersonEnvironment } from './github-credential-helper.js';
 import type { RuntimeTerminalSecrets } from '@gitspace/protocol-runtime/machine-controls';
 import type { SignIns } from './sign-in.js';
-import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
+import type { WorkspaceEnvironment } from '@gitspace/protocol/environment-revisions';
 import {
   daemonClientForProject,
   type DaemonBrokerClient,
@@ -89,8 +89,9 @@ export interface WorkspaceCheckouts {
   /** Workspace ids with a ready checkout. */
   list(): string[];
   use(spaceId: string): Promise<void>;
-  /** The project's current saved Environment revision's command environment; null while the project has none. */
-  environmentRevision(projectId: string): Promise<EnvironmentRevisionTerminal | null>;
+  /** The command environment of the project's current saved Environment revision, and the workspace's variables; null for
+   * neither. */
+  environmentRevision(projectId: string, workspaceId: string): Promise<WorkspaceEnvironment | null>;
   /** The Signed callers of the project's current saved Environment revision; null while the project has none. */
   signedCallers(projectId: string): Promise<ServiceIngressGroup[] | null>;
 }
@@ -290,7 +291,7 @@ export class WorkspaceHubTerminalCoordinator {
     const rootFiles = this.checkouts.rootFiles(spaceId);
     if (!rootFiles) throw new WorkspaceHubSpaceUnavailable(spaceId);
     const shell = process.env.SHELL || (process.platform === 'win32' ? process.env.COMSPEC : undefined) || '/bin/bash';
-    const revision = projectId === null ? null : await this.checkouts.environmentRevision(projectId);
+    const environment = projectId === null ? null : await this.checkouts.environmentRevision(projectId, spaceId);
     const name = `gitspace-${spaceId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`;
     const { values } = deviceId === null || !this.unlocked ? { values: {} } : await this.unlocked(spaceId, deviceId).catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'terminal_unlocked_unread', workspaceId: spaceId, message: error instanceof Error ? error.message : String(error) }));
@@ -302,7 +303,7 @@ export class WorkspaceHubTerminalCoordinator {
       application: shell,
       args: [],
       env: {
-        ...await workspaceCommandEnvironment({ roots: { workspace: scope.space.rootPath, firstRepository: rootFiles }, revision, projectId, workspaceId: spaceId }),
+        ...await workspaceCommandEnvironment({ roots: { workspace: scope.space.rootPath, firstRepository: rootFiles }, revision: null, ...environment, projectId, workspaceId: spaceId }),
         ...deviceId === null ? {} : { ...gitPersonEnvironment({ deviceId }), ...this.signIns?.pass(spaceId, { kind: 'terminal', name, deviceId }) },
         ...Object.keys(values).length === 0 ? {} : { ...values, [UNLOCKED_ENV]: '1' },
       },

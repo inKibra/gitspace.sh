@@ -163,6 +163,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'projects.sites.decide': 'cloud',
   'projects.sites.remove': 'cloud',
   'projects.sites.answer': 'cloud',
+  'projects.testPeople.get': 'cloud',
+  'projects.testPeople.change': 'cloud',
   'projectRoles.list': 'cloud',
   'projectRoles.create': 'cloud',
   'projectRoles.update': 'cloud',

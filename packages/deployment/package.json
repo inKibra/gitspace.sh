@@ -23,6 +23,7 @@
     "@gitspace/account-machine": "workspace:*",
     "@gitspace/browser-runner": "workspace:*",
     "@gitspace/inference-worker": "workspace:*",
+    "@gitspace/pretend-sign-in": "workspace:*",
     "@gitspace/protocol": "workspace:*",
     "@gitspace/protocol-environment": "workspace:*",
     "@jridgewell/remapping": "2.3.5",

@@ -87,7 +87,7 @@ export function siteProcedures(env: Env, userId: string, viewer: ProjectViewer) 
     const enough = matching.length > 0 && matching.every((site) => rank(site.level) >= rank(asked.level)), may = enough || await mayAllow(projectId);
     if (!may && chosen === 'open') throw new Error(`${host} isn’t allowed in this project yet: ask a Lead`);
     const wider = matching.find((site) => site.pattern !== host && rank(site.level) < rank(asked.level));
-    if (may && !enough && wider) throw new Error(`${wider.pattern} allows agents only ${LEVEL_WORDS[wider.level]}. Change that in Project settings › Sites`);
+    if (may && !enough && wider) throw new Error(`${wider.pattern} allows agents only ${LEVEL_WORDS[wider.level]}. Change that in Project settings › Sites & test people`);
     // The person's own list first: once the project allows the site, whatever waits for it may go on at once.
     if (owner !== null) await acrossRelease(() => own.changeSites({ kind: 'add', patterns: [host], project: null }, []));
     if (enough) return tell(projectId, [ask], SITE_OPENED, opened(host, matching.reduce((least, site) => rank(site.level) < rank(least) ? site.level : least, matching[0]?.level ?? asked.level)));

@@ -65,6 +65,7 @@ import { aiOffers } from './ai-offer.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { firstStepsProcedures } from './account-first-steps-rpc.js';
 import { siteProcedures } from './account-sites-rpc.js';
+import { testPeopleProcedures } from './account-test-people-rpc.js';
 import { onboardingProcedures } from './account-onboarding-rpc.js';
 import { squareProcedures } from './account-square-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
@@ -687,7 +688,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished, launchRelease: deploymentLaunchRelease },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot), models: personModelProcedures(env, userId, principalId) },
-    ...teamRpc, team: { ...teamRpc.team, onboarding: onboarding.team }, projects: { ...teamRpc.projects, sites: sites.project },
+    ...teamRpc, team: { ...teamRpc.team, onboarding: onboarding.team }, projects: { ...teamRpc.projects, sites: sites.project, testPeople: testPeopleProcedures(env, userId, viewer) },
     ...boardCloudProcedures(env, viewer, scope, deviceId),
     ...needsYouCloudProcedures(env, userId, viewer),
     scripts: scriptCloudProcedures(env, userId, viewer, through, confirmation),

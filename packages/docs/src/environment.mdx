@@ -80,7 +80,7 @@ GitSpace doesn't read the repository again on its own. **Import from AGENTS.md o
 
 Agents work in the cloud browser, which opens every site and has nobody's logins. For a page that needs a login of yours they can use your own Chrome, but only on sites you and the project agreed on:
 
-- **The project's list** is under **Project settings › Sites**. A Lead, Owner or Admin adds a site and it is allowed at once; anybody else proposes it, and they decide. Each site has a level: **Look only**, **Click and type** or **Run scripts too**. Write a site as `example.com` or `*.example.com`. The addresses of a workspace's own services are always allowed.
+- **The project's list** is under **Project settings › Sites & test people**. A Lead, Owner or Admin adds a site and it is allowed at once; anybody else proposes it, and they decide. Each site has a level: **Look only**, **Click and type** or **Run scripts too**. Write a site as `example.com` or `*.example.com`. The addresses of a workspace's own services are always allowed.
 - **Your own list** is under **Settings › Browsers › Sites**. Your Chrome opens a site only when both lists have it. When you join a project, GitSpace offers you its sites and can add those it allows later by itself.
 
 A team Chrome goes by the project's list alone.
@@ -88,6 +88,25 @@ A team Chrome goes by the project's list alone.
 When an agent needs a site that is missing, it asks in the chat. You add it to your list there, and to the project's if you may; otherwise a Lead is asked, and the agent goes on once they decide. You can also send it to the cloud browser.
 
 Sites that a repository's `.gitspace/bundle.json` or an imported Environment names under `browser.origins` appear as proposals.
+
+## Test people
+
+Test people are made-up users of the app you build, such as Maya, an admin, and Theo, a customer. They sign in to your app in a workspace, so that you and your agents can try it as different people. They exist only in workspaces and never get into GitSpace. A Lead, Owner or Admin adds them under **Project settings › Sites & test people**, each with a name and a role.
+
+**Signing in.** Once there is a test person, your app gets a pretend Google in every workspace, and nothing has to be registered at Google. When the app starts next, it finds these variables, and a project's own [command environment](#command-environment) goes over them:
+
+| Variable | What it is |
+| --- | --- |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The app's client at the pretend Google of this workspace |
+| `GOOGLE_ISSUER` | The pretend Google's address |
+
+**Set up your app…** changes the names to the ones your app reads. Most apps don't read Google's address from a variable yet. That is one line, `process.env.GOOGLE_ISSUER ?? 'https://accounts.google.com'`, and the dialog can have an agent change it. Production gets none of the three and goes on with the real Google.
+
+**Sign in with Google** in your app then opens a page, marked as a pretend one, to choose a test person on. The app gets their name, email address and role (as `groups`). It answers only the addresses of the workspace's own services, `localhost`, and sites you marked as **Our app**, such as a staging server.
+
+**Mail.** A test person's address is the workspace's own with their name after a `+`, as in `order-page-1a2b.riverbend+maya@gssh.dev`, so invitations and sign-in links arrive in the workspace's mailbox, where agents read them for one person. Mail is taken only from senders in Contacts: add your app's sender under **Project settings › Contacts**.
+
+Switch **Pretend Google** off to let your app in workspaces use the Google it is set up with.
 
 ## Command environment
 

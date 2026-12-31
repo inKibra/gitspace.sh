@@ -75,3 +75,4 @@ local/
 .gitspace/environments/
 packages/account-worker/src/generated/browser-runner.js
 packages/account-worker/src/generated/inference-worker.js
+packages/account-worker/src/generated/pretend-sign-in.js

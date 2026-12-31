@@ -1,0 +1,24 @@
+{
+  "name": "@gitspace/pretend-sign-in",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/build.ts",
+    "./worker": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p tsconfig.test.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@emulators/core": "0.15.0",
+    "@emulators/google": "0.15.0",
+    "esbuild": "^0.28.1",
+    "jose": "^6.2.2"
+  },
+  "devDependencies": {
+    "miniflare": "4.20260302.0",
+    "vitest": "^4.1.11"
+  }
+}

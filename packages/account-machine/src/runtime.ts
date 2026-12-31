@@ -126,7 +126,7 @@ export async function startMachineRuntime() {
     projectId: spaceId => readyCheckout(spaceId)?.attachment.projectId ?? null,
     list: () => [...new Set((executorRuntime?.journal.attachments() ?? []).filter(local => local.attachment.state === 'ready').map(local => local.attachment.workspaceId))],
     use: async spaceId => { if (executorRuntime) await executorRuntime.useWorkspace(spaceId); },
-    environmentRevision: projectId => authority.environmentRevision(projectId),
+    environmentRevision: (projectId, workspaceId) => authority.environmentRevision(projectId, workspaceId),
     signedCallers: projectId => authority.signedCallers(projectId),
   };
   // Every checkout this machine holds, so a covered origin's credential helper answers only for a live grant.
@@ -456,7 +456,7 @@ export async function startMachineRuntime() {
   executorRuntime = await createMachineExecutor({
     environmentRoot, managedSpaceRoot, machineId, cloud: cloudRuntime, gitRemote, lfs,
     machineName: async () => (await authority.listMachineDefinitions()).find(machine => machine.id === machineId)?.label ?? 'this machine',
-    environmentRevision: projectId => authority.environmentRevision(projectId),
+    environmentRevision: (projectId, workspaceId) => authority.environmentRevision(projectId, workspaceId),
     browser: { enabled: true, services: {
       serviceHostname: hostname => hostname.endsWith(`--${process.env.GITSPACE_SERVICE_NAMESPACE}-srv.${process.env.GITSPACE_SERVICE_DOMAIN}`),
       workspaceServiceHostname: async (hostname, scope) => (await authority.listHostedRoutes(scope.projectId)).routes.some(route => route.workspaceId === scope.workspaceId && route.hostname === hostname),
@@ -472,7 +472,7 @@ export async function startMachineRuntime() {
     lifecycleRetired: local => environments.lifecycleRetired(local.attachment.projectId, local.attachment.workspaceId),
     ...(process.env.GITSPACE_ARTIFACTFS_BINARY ? { artifactFsBinary: process.env.GITSPACE_ARTIFACTFS_BINARY } : {}),
     operations: {
-      ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, environmentRevision: projectId => authority.environmentRevision(projectId), mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target), commitHooks, github,
+      ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, environmentRevision: (projectId, workspaceId) => authority.environmentRevision(projectId, workspaceId), mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target), commitHooks, github,
         shells: (attachment, attemptId) => cloudRuntime.call('runtime.dispatch.secrets', RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), RuntimeDispatchSecretsSchema),
         scriptSecrets: (attachment, attemptId) => cloudRuntime.call('runtime.script.secrets', RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), RuntimeDispatchSecretsSchema),
         scriptUnlock: (attachment, attemptId, login) => cloudRuntime.call('runtime.script.unlock', RuntimeScriptUnlockInputSchema.parse({ ...RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), ...login }), RuntimeScriptUnlockedSchema),

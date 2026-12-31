@@ -2,6 +2,7 @@
 // viewer's own (`@gitspace/protocol/browser-sites`).
 import { sitePatternOf, type OwnSites, type ProjectSites } from '@gitspace/protocol/browser-sites';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
+import type { TestPeople } from '@gitspace/protocol/test-people';
 import { BROWSER_SITE_LEVELS, BrowserOriginPatternSchema, type BrowserSiteLevel } from '@gitspace/protocol-environment';
 import { Button, Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
@@ -65,7 +66,7 @@ export interface SitesRead<T> {
 }
 
 /** Reads a list, and again on its notices and when the person comes back to the window. `key` null: nothing is read. */
-function useSitesRead<T>(key: string | null, read: () => Promise<Answer<T>>): SitesRead<T> {
+function useSitesRead<T>(key: string | null, read: () => Promise<Answer<T>>, operation = 'Read the allowed sites'): SitesRead<T> {
   const [held, setHeld] = useState<{ key: string | null; value: T | null; error: string | null }>({ key, value: null, error: null });
   const latest = useRef(read);
   latest.current = read;
@@ -80,9 +81,9 @@ function useSitesRead<T>(key: string | null, read: () => Promise<Answer<T>>): Si
       const value = await valueOf(latest.current());
       if (mine === round.current) setHeld({ key, value, error: null });
     } catch (cause) {
-      if (mine === round.current) setHeld((now) => ({ key, value: now.key === key ? now.value : null, error: refusalOf(cause, 'Read the allowed sites') }));
+      if (mine === round.current) setHeld((now) => ({ key, value: now.key === key ? now.value : null, error: refusalOf(cause, operation) }));
     }
-  }, [key]);
+  }, [key, operation]);
   const change = useCallback(async (call: () => Promise<Answer<T>>) => {
     const value = await valueOf(call());
     round.current += 1;
@@ -102,6 +103,10 @@ function useSitesRead<T>(key: string | null, read: () => Promise<Answer<T>>): Si
 /** The sites a project allows, and those that wait for a Lead; `projectId` null reads nothing. */
 export function useProjectSites(projectId: string | null): SitesRead<ProjectSites> {
   return useSitesRead(projectId, () => rpcClient.projects.sites.get({ projectId: projectId ?? '' }));
+}
+/** A project's test people and its pretend sign-in. */
+export function useTestPeople(projectId: string): SitesRead<TestPeople> {
+  return useSitesRead(projectId, () => rpcClient.projects.testPeople.get({ projectId, workspaceId: null }), 'Read the test people');
 }
 /** The viewer's own list; `enabled` false reads nothing. */
 export function useOwnSites(enabled = true): SitesRead<OwnSites> {

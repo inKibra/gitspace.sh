@@ -82,6 +82,7 @@ import type { MovePolicy } from './object-move.js';
 import type { WorkspaceSave, WorkspaceWork } from '@gitspace/protocol/account-move';
 import { createRuntimeStarts, RuntimeStartWaiting, START_SETTLE_MS, type RuntimeStarts } from './runtime-starts.js';
 import { SpaceApiController, type SpaceApiInvokeRequest, type SpaceApiInvokeResult, type SpaceApiDryRunResult, type VerifiedOidcCaller } from './space-api.js';
+import { PretendGoogle, type PretendAnswered, type PretendAsked } from './pretend-google.js';
 import { createProjectCodemodeServices, type CodemodeHostServices } from './codemode-host.js';
 import type { CodemodeChannelView, CodemodeStepReceipt, CodemodeWorkspacesGrant, SpaceApiDraftInput, SpaceApiView } from '@gitspace/protocol/codemode-unit';
 import { readersWorkspaces } from './workspaces-as-data.js';
@@ -2723,6 +2724,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       : undefined;
     if (stored) return { projectId: stored.project_id, workspaceId: stored.workspace_id };
     throw new Error('Space identity is not initialized for space_api');
+  }
+
+  private pretend?: PretendGoogle;
+  /** Answers a request to this workspace's pretend Google (`pretend-google.ts`). */
+  pretendGoogle(workspaceId: string, asked: PretendAsked): Promise<PretendAnswered> {
+    return (this.pretend ??= new PretendGoogle(this.ctx.storage, this.env.CODEMODE_LOADER, workspaceId)).answer(asked);
   }
 
   private spaceApiController(identity?: { projectId: string; workspaceId: string }): { api: SpaceApiController; id: { projectId: string; workspaceId: string } } {

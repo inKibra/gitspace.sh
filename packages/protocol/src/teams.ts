@@ -1007,6 +1007,8 @@ export const PROCEDURE_POLICY = {
   'projects.sites.decide': settings,
   'projects.sites.remove': visible,
   'projects.sites.answer': drive,
+  'projects.testPeople.get': visible,
+  'projects.testPeople.change': settings,
   'projectRoles.list': view,
   'projectRoles.create': { account: 'account.roles' },
   'projectRoles.update': { account: 'account.roles' },

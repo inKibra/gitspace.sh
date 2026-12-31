@@ -25,6 +25,7 @@
     "@gitspace/catalog": "workspace:*",
     "@gitspace/inference-worker": "workspace:*",
     "@gitspace/mcp-server": "workspace:*",
+    "@gitspace/pretend-sign-in": "workspace:*",
     "@gitspace/protocol": "workspace:*",
     "@gitspace/protocol-agent": "workspace:*",
     "@gitspace/protocol-environment": "workspace:*",

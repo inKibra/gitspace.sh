@@ -9,6 +9,8 @@ import { ProjectSitesPage } from './project-sites.js';
 
 const rpc = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), decide: vi.fn(), remove: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({ rpcClient: { projects: { sites: rpc } } }));
+// The page's other half has its own test.
+vi.mock('./test-people.js', () => ({ TestPeople: () => null }));
 
 const site = (pattern: string, change: Partial<ProjectSite> = {}): ProjectSite => ({ pattern, level: 'read', app: false, by: 'Mina', proposed: false, ...change });
 const START: ProjectSites = { sites: [site('staging.example', { level: 'full', app: true }), site('maps.example', { by: null }), site('reviews.example', { by: 'Sam', proposed: true })], mayAllow: true, leads: ['Mina'] };

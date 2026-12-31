@@ -132,6 +132,7 @@ import {
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { BROWSER_SITE_LEVELS } from '@gitspace/protocol-environment/browser-site-level';
 import { OwnSitesChangeCodec, OwnSitesCodec, ProjectSitesCodec, SITE_ANSWERS } from './browser-sites.js';
+import { TestPeopleChangeCodec, TestPeopleCodec } from './test-people.js';
 import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { JoiningChangeCodec, JoiningCodec, NewcomerCodec, OnboardingCodec, PlanChangeCodec } from './onboarding.js';
 import { SquareChangeCodec, SquareCodec } from './square.js';
@@ -1269,6 +1270,10 @@ export const answerSiteQuestionContract = gitspaceRpc.procedure()
 /** The caller's own list. */
 export const getOwnSitesContract = gitspaceRpc.procedure().input(wire.object({})).output(OwnSitesCodec).errors(siteErrors).query();
 export const changeOwnSitesContract = gitspaceRpc.procedure().input(OwnSitesChangeCodec).output(OwnSitesCodec).errors(siteErrors).mutation();
+
+/** A project's test people and its pretend sign-in; with `workspaceId`, each with their address there. */
+export const getTestPeopleContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string, workspaceId: wire.nullable(wire.string) })).output(TestPeopleCodec).errors(siteErrors).query();
+export const changeTestPeopleContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string, change: TestPeopleChangeCodec })).output(TestPeopleCodec).errors(siteErrors).mutation();
 
 /** The caller's square; a bot has none. */
 export const getSquareContract = gitspaceRpc.procedure().input(wire.object({}))
@@ -5477,6 +5482,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   projects: {
     members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract, followGitHub: followGitHubRoleContract },
     sites: { get: getProjectSitesContract, put: putProjectSiteContract, decide: decideProjectSiteContract, remove: removeProjectSiteContract, answer: answerSiteQuestionContract },
+    testPeople: { get: getTestPeopleContract, change: changeTestPeopleContract },
   },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
   team: {

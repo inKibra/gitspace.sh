@@ -174,7 +174,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     if (input.approved) {
       const state = await currentState(spaceId);
       const origin = state.browserOrigins.find((entry) => entry.hash === input.executionHash);
-      if (origin) throw new EnvironmentError('PermissionDenied', `${origin.pattern} is allowed for the whole project, in Project settings › Sites (projects.sites.put)`);
+      if (origin) throw new EnvironmentError('PermissionDenied', `${origin.pattern} is allowed for the whole project, in Project settings › Sites & test people (projects.sites.put)`);
       const execution = state.executions.find((entry) => entry.hash === input.executionHash);
       if (!execution) throw new EnvironmentError('ContentChanged', 'Refresh the environment and review current content before approving');
       if (await executionHash({ kind: execution.kind, command: execution.content }) !== execution.hash) throw new EnvironmentError('ContentChanged', 'Execution preview does not match its content hash');

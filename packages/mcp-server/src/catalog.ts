@@ -145,7 +145,7 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'machines', 'machine.image.list', 'machine.image.defaults.get', 'machine.profiles.list', 'scripts.list', 'scripts.get', 'scripts.approvers', 'scripts.review', 'scripts.standing', 'scripts.asks',
   'settings.get', 'settings.git.get', 'settings.runtime.get', 'settings.state', 'settings.agent.get',
   'people.list', 'people.get', 'people.presence', 'people.connections', 'people.notices', 'people.stars', 'people.left.list', 'people.news', 'bots.secretRequests.list', 'board', 'needsYou.list', 'needsYou.workspaces', 'workspace.review.list', 'workspace.review.get', 'workspace.review.since', 'workspace.review.owners',
-  'projects.members.list', 'projects.sites.get', 'settings.sites.get', 'projectRoles.list', 'team.domains.list', 'team.join.get', 'team.join.preview', 'team.repositories.list', 'team.repositories.preview', 'invites.list', 'audit.list', 'deployment.status',
+  'projects.members.list', 'projects.sites.get', 'projects.testPeople.get', 'settings.sites.get', 'projectRoles.list', 'team.domains.list', 'team.join.get', 'team.join.preview', 'team.repositories.list', 'team.repositories.preview', 'invites.list', 'audit.list', 'deployment.status',
   'secrets.list', 'secrets.account.list', 'secrets.rule.get', 'secrets.personal.list', 'secrets.personal.asked', 'secrets.bot.list', 'secrets.asks.list', 'secrets.asks.people', 'secrets.asks.waiting', 'secrets.uses', 'configuration.values.get',
   'inference.list', 'inference.team', 'inference.models', 'providers.list', 'providers.usage', 'providers.serviceUsage', 'providers.models', 'credits.view',
   'personal.providers.list', 'personal.providers.usage', 'personal.models.list', 'devices.list',
