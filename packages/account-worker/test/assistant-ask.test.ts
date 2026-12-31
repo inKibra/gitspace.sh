@@ -10,7 +10,7 @@ import { buildReadOnlyCatalog } from '@gitspace/mcp-server/catalog';
 import { ASSISTANT_MAX_ROUNDS } from '../src/assistant-agent.js';
 import { assistantThread, assistantThreadId, type AssistantThreadKey } from '../src/assistant-thread.js';
 import { client, PROMPTING, project, rpc, teamModel, threadObject, toolResults, vault, workspace, type TestClient } from './assistant-fixtures.js';
-import { index, report, workspaces } from './board-fixtures.js';
+import { ask as boardAsk, index, report, workspaces } from './board-fixtures.js';
 import { network } from './network.js';
 
 const PlaceSchema = z.object({ projectId: z.string(), workspaceId: z.string(), name: z.string(), url: z.string() });
@@ -39,6 +39,27 @@ describe('assistant.ask (A11)', () => {
     const bare = await ask(maya, name);
     expect(bare.answer).toBe(`**${name}** has no workspaces.`);
     expect(model).toEqual({ decisions: 1, agent: [] });
+  });
+
+  it('says what the asker has to do as the Board does, finished agents too, and keeps an overview of many workspaces short', async () => {
+    const maya = await client();
+    const { projectId } = await project(maya.principalId, 'Crumb'), finished = ['till', 'menu', 'rota', 'shop', 'crate', 'sign'];
+    const id = await workspaces(projectId, ['quiet', 'baking', ...finished, 'oven']);
+    for (const name of [...finished, 'oven']) await index().claimHandle({ workspaceId: id(name), principalId: maya.principalId, via: 'claim' });
+    await report(projectId, id('oven'), 'orange', [boardAsk('Rye or wheat?')]);
+    await report(projectId, id('baking'), 'green');
+    for (const name of finished) await report(projectId, id(name), 'blue');
+
+    const model = await teamModel('waiting', []);
+    const { answer } = await ask(maya, 'what do I have to do?');
+    expect(answer).toMatch(/^Waiting on you:\n- \*\*Crumb\*\* · \[oven\]\(\S+\): question “Rye or wheat\?”\n\n6 agents finished, so it is your turn: /u);
+    expect(answer).toMatch(/ and 1 more\.$/u);
+    await teamModel('overview', []);
+    const overview = (await ask(maya, 'how is everything?')).answer ?? '';
+    expect(overview).toMatch(/^Your projects:\n- \*\*Crumb\*\*: 9 workspaces, 7 need you, 1 working: .+ and 6 more$/u);
+    expect(overview.match(/\]\(/gu)).toHaveLength(3);
+    expect(overview).not.toContain('quiet');
+    expect(model.agent).toEqual([]);
   });
 
   it('answers with read-only tools run as the asker, and continues the same thread', async () => {

@@ -20,6 +20,7 @@ import { FixedAnswer, MARKDOWN_FORMAT, SLACK_FORMAT, type AnswerFormat, type Wai
 import { defaultSubject, exactSubject, offered, subjectProject, type AssistantSubject, type SubjectContext } from './assistant-subject.js';
 import { assistantThread, type AssistantThreadKey } from './assistant-thread.js';
 import type { AssistantAgentRequest, AssistantAgentResult, AssistantMade } from './assistant-agent.js';
+import { boardEntries } from './board-rows.js';
 import { profileDecider, type DigestDecide } from './chatter-digest.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
@@ -35,10 +36,10 @@ const BRIEF_PROJECTS = 20;
 // The fixed answers state a status; a question that asks why, or for an explanation or advice, is `explain` whatever it
 // is about (2026-12-02: "why might my project be slow" was read as `project` and answered "has no workspaces").
 const INTENTS = {
-  waiting: 'What is waiting on the asker: questions, plans or approvals for them, failures, anything that needs them.',
+  waiting: 'What is waiting on the asker, or what they have to do or look at next: questions, plans or approvals for them, failures, anything that needs them.',
   workspace: 'Only the current status of one particular workspace or piece of work: how it is going. Not why.',
   project: 'Only the current status of one particular project or its workspaces: how it is going. Not why.',
-  overview: 'Only which projects or workspaces the asker has, or the status of everything. Not why.',
+  overview: 'Only which projects or workspaces the asker has, or the status of everything. Not what they have to do, and not why.',
   explain: 'Why something is so, or an explanation, a diagnosis or advice, about anything (a project or workspace included).',
   other: 'Anything else, including asking GitSpace to do or change something.',
 } as const;
@@ -174,7 +175,8 @@ async function readRecords(env: Env, viewer: ProjectViewer): Promise<Records> {
     if (!projectNames.has(row.projectId)) return [];
     return (row.waiting?.items ?? []).filter((item) => waitingItemAddressed({ principalId: viewer.principalId, role, sponsors }, row, item, now)).map((item) => ({ row, item }));
   });
-  return { directory, projects, projectNames, workspaces, rows, answer: (format) => new FixedAnswer(format, directory, projectNames, workspaces, rows, waiting, needs.items) };
+  const board = boardEntries({ directory, rows }, projects, viewer.principalId, sponsors, now);
+  return { directory, projects, projectNames, workspaces, rows, answer: (format) => new FixedAnswer(format, directory, projectNames, workspaces, rows, waiting, needs.items, board) };
 }
 
 /** What `question` asks and is about, from the asker's records. `hints`: the thread's stored subject and the channel's

@@ -247,7 +247,8 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
         + ' Workspace workflow rules (full playbook: read resource gitspace://skills/working-with-workspaces): (1) Scope 1 workspace per cohesive effort (feature, vertical slice, or themed bug-fix batch; 1 workspace can hold 1..N PRs). Reuse or reopen (gitspace_workspace_restore) existing workspaces for follow-up, QA fixes, or review; fork/stack for parallel slices; NEVER create a second workspace for an already-linked PR.'
         + ' (2) Treat workspaces as autonomous peers, not subagents: transfer real context via gitspace_inspector_traces_attach (conversation handoff) or gitspace_inspector_traces_bootstrap (local git commits) and send a concise direction prompt (gitspace_workspace_prompt) so the workspace plans from live code.'
         + ' (3) Leave rebases, CI fixes, PR linking and moving to Ship to the workspace, as with merging; keep pure read-only queries direct.'
-        + ' (4) Use gitspace_ghost_ask to query a workspace\'s transcript, Drive, Journal, and synced traces in one cited call instead of paging raw transcript rows.',
+        + ' (4) Use gitspace_ghost_ask to query a workspace\'s transcript, Drive, Journal, and synced traces in one cited call instead of paging raw transcript rows.'
+        + ' (5) Before looking into failing CI, an environment or a tool, see gitspace_chatter_topics for what others found; gitspace_chatter_post what helps other workspaces, not one pull request\'s progress.',
     });
     server.setRequestHandler('tools/list', async (_message, ctx) => {
       const tools = [...catalog.values()].map((entry) => entry.tool);

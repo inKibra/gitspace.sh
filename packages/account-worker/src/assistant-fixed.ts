@@ -5,11 +5,15 @@ import type { NeedsYouItem } from '@gitspace/protocol/rpc-contract';
 import { WORKSPACE_STATE_TEXT, workspaceState } from '@gitspace/protocol-runtime/workspace-board';
 import { askedItem, emptyWaiting, PHASE_LABEL, questionHead, type WaitingItem } from '@gitspace/protocol-workspace';
 import type { AssistantSubject } from './assistant-subject.js';
+import type { BoardEntry } from './board-rows.js';
 import { escaped } from './slack-app.js';
 
 /** Lines one answer lists before saying how many more there are. */
 const ANSWER_LINES = 10;
 const TITLE_CHARACTERS = 120;
+/** Finished agents an answer names, and workspaces of each project an overview does, before saying how many more. */
+const TURNS_NAMED = 5;
+const OVERVIEW_WORKSPACES = 3;
 
 /** How an answer is written on its surface: names as text, names in bold, links, a workspace's name, what starts a list's
  * item, and what sets a line apart from the one or the list above it. */
@@ -45,8 +49,8 @@ const ITEM_LABEL: Readonly<Record<WaitingItem['kind'], string>> = {
 /** One open item addressed to the asker, in a live project. */
 export interface Waiting { row: WorkspaceStatusRow; item: WaitingItem }
 
-/** The sentences of one answer, from the asker's directory, status rows, addressed items and Needs-you rows, written in
- * `format`. */
+/** The sentences of one answer, from the asker's directory, status rows, addressed items, Needs-you rows and Board,
+ * written in `format`. */
 export class FixedAnswer {
   constructor(
     private readonly format: AnswerFormat,
@@ -56,9 +60,10 @@ export class FixedAnswer {
     private readonly rows: readonly WorkspaceStatusRow[],
     private readonly items: readonly Waiting[],
     private readonly needs: readonly NeedsYouItem[],
+    private readonly board: readonly BoardEntry[],
   ) {}
 
-  /** Everything waiting on the asker: their open items, then their Needs-you rows. */
+  /** Everything waiting on the asker: their open items, their Needs-you rows, then the agents that finished. */
   waiting(): string {
     const { text, bold, item: start } = this.format;
     const lines = [
@@ -71,7 +76,11 @@ export class FixedAnswer {
             ? `${start}API clients ${text(need.apiClients.clients.map((client) => client.label).join(', '))} are revoked ${need.apiClients.revokesAt.slice(0, 10)}: make a bot for each`
             : `${start}Update GitSpace’s Slack app: paste the new manifest into its settings, then reinstall it from Settings › Slack`),
     ];
-    return lines.length === 0 ? 'Nothing is waiting on you in GitSpace.' : `Waiting on you:\n${this.capped(lines)}`;
+    // A finished agent waits as well, as on the Board, but asks nothing: those stand together, after what does.
+    const turns = this.board.filter(({ needsYou, state }) => needsYou && state === 'person_turn'), more = turns.length - TURNS_NAMED;
+    const turn = turns.length === 0 ? [] : [`${turns.length === 1 ? 'An agent' : `${turns.length} agents`} finished, so it is your turn: ${turns.slice(0, TURNS_NAMED).map(({ project, workspace }) => this.place(project.id, workspace.id)).join(', ')}${more > 0 ? ` and ${more} more` : ''}.`];
+    const asked = lines.length === 0 ? [] : [`Waiting on you:\n${this.capped(lines)}`];
+    return asked.length + turn.length === 0 ? 'Nothing is waiting on you in GitSpace.' : [...asked, ...turn].join(this.format.apart);
   }
 
   /** How one workspace or project is going. */
@@ -86,19 +95,27 @@ export class FixedAnswer {
     return `${this.line(workspaceId)}${preview}`;
   }
 
-  /** One project's live workspaces. */
+  /** One project's live workspaces, those that need the asker first. */
   private project(projectId: string): string {
-    const lines = this.workspaces.filter((workspace) => workspace.projectId === projectId).map((workspace) => `${this.format.item}${this.line(workspace.id)}`);
+    const lines = this.ranked(projectId).map(({ workspace }) => `${this.format.item}${this.line(workspace.id)}`);
     return lines.length === 0 ? `${this.format.bold(this.projectNames.get(projectId) ?? '')} has no workspaces.` : this.capped(lines);
   }
 
-  /** Every live project the asker sees, with its workspaces. */
+  /** Every live project the asker sees: its workspaces, or how many it has and the ones that matter most. */
   overview(): string {
     const lines = [...this.projectNames].map(([projectId, name]) => {
-      const workspaces = this.workspaces.filter((workspace) => workspace.projectId === projectId).map((workspace) => `${this.format.workspace(projectId, workspace.id, workspace.name)} (${this.state(workspace.id)})`);
-      return `${this.format.item}${this.format.bold(name)}: ${workspaces.length === 0 ? 'no workspaces' : workspaces.join(', ')}`;
+      const all = this.ranked(projectId), more = all.length - OVERVIEW_WORKSPACES;
+      const named = all.slice(0, OVERVIEW_WORKSPACES).map(({ workspace }) => `${this.format.workspace(projectId, workspace.id, workspace.name)} (${this.state(workspace.id)})`).join(', ');
+      const counts = `${all.length} workspaces, ${all.filter(({ needsYou }) => needsYou).length} need you, ${all.filter(({ state }) => state === 'working').length} working: `;
+      return `${this.format.item}${this.format.bold(name)}: ${all.length === 0 ? 'no workspaces' : more > 0 ? `${counts}${named} and ${more} more` : named}`;
     });
     return lines.length === 0 ? 'You see no projects in GitSpace yet.' : `Your projects:\n${this.capped(lines)}`;
+  }
+
+  /** The open workspaces of a project: those that need the asker, then those at work, then the others. */
+  private ranked(projectId: string): BoardEntry[] {
+    const rank = ({ needsYou, state }: BoardEntry) => needsYou ? 2 : state === 'working' ? 1 : 0;
+    return this.board.filter(({ project }) => project.id === projectId).sort((left, right) => rank(right) - rank(left));
   }
 
   /** "*Crumb* · slot-holds: Work, working · 1 waiting on you". */
