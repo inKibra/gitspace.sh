@@ -349,7 +349,7 @@ export function locateAnchor(root: ParentNode, anchor: CommentAnchor): { element
   if (!range) return null;
   const container = range.commonAncestorContainer;
   const prose = (container instanceof Element ? container : container.parentElement)?.closest(PROSE) ?? null;
-  const whole = prose && !prose.closest(NOT_PROSE) && element.contains(prose) && (prose.textContent ?? '').replace(/\s+/gu, ' ').trim() === anchor.target.exact ? prose : null;
+  const whole = prose && !prose.closest(NOT_PROSE) && element.contains(prose) && flatText(prose).text.trim() === anchor.target.exact ? prose : null;
   return { element: whole ?? element, range: whole ? null : range, whole };
 }
 

@@ -3,6 +3,7 @@ import { questionState, type RuntimeQuestion } from '@gitspace/protocol-runtime'
 import { Button, ThinkingIndicator } from '@gitspace/ui';
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { QuestionCardsContext } from '../QuestionCards.js';
+import { CommentMarginLayout } from '../comments/CommentMargin.js';
 import { TranscriptContentCache } from '../transcriptContentCache.js';
 import type { TranscriptHistory } from '../useTranscriptHistory.js';
 import { TranscriptItemView, type TranscriptItemState } from './TranscriptItemView.js';
@@ -34,9 +35,9 @@ function toAnswer(rows: readonly TranscriptRow[], open: readonly RuntimeQuestion
 }
 
 /**
- * The agent's last message, whole, with the cards that wait in it, drawn by the conversation's own rows. What came after
- * the reader opened it follows: what they sent, and what the agent writes and asks next. `tail`: their messages still
- * being sent.
+ * The agent's last message, whole, with the cards that wait in it, drawn by the conversation's own rows, and the
+ * comments on it in its text. What came after the reader opened it follows: what they sent, and what the agent writes and
+ * asks next. `tail`: their messages still being sent.
  */
 export function LastMessage({ history, running, tail }: { history: TranscriptHistory; running: boolean; tail?: ReactNode }) {
   const cards = useContext(QuestionCardsContext);
@@ -60,7 +61,7 @@ export function LastMessage({ history, running, tail }: { history: TranscriptHis
   const shown = rows.map((row) => row.id).join(' ');
   useEffect(() => { content.setNeeded(rows, history.content); }, [content, shown, history.rows, history.content]);
   if (!rows.length) return reading ? <ThinkingIndicator aria-label="Reading the last message…" /> : <p className="text-body text-muted-foreground">Its agent hasn’t written anything yet.</p>;
-  return <div data-last-message="" className="flex min-w-0 flex-col gap-4">
+  return <CommentMarginLayout columnMax={null}><div data-last-message="" className="flex min-w-0 flex-col gap-4">
     {rows.map((row) => {
       const whole = row.truncated ? content.get(row) : { item: row.item, error: undefined };
       return <div key={row.id} data-transcript-row={row.id} className="min-w-0">
@@ -70,5 +71,5 @@ export function LastMessage({ history, running, tail }: { history: TranscriptHis
     })}
     {tail}
     {running ? <ThinkingIndicator aria-label="Its agent is working" /> : null}
-  </div>;
+  </div></CommentMarginLayout>;
 }

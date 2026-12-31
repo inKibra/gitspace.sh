@@ -8,7 +8,8 @@
 // The column stands in the middle of the page, over the message box, and the margin hangs in the free space right of it.
 // Where that is too narrow, the column gives way by what is missing, once there are comments. Where column and margin
 // don't fit beside each other (a narrow window, the Inspector open) a 28 px strip right of the column is kept instead,
-// and the comments are dots at its right edge, each opening its comments beside its anchor. The
+// and the comments are dots at its right edge, each opening its comments beside its anchor. A line of the Inbox has no
+// margin at all: there each comment's card stands in the text, under what it is on. The
 // comment icons of paragraphs, items and tool rows go in the gutter right of the column (CommentLayer.tsx), never over
 // the text: the gap before the margin, or the strip's left part. The margin also paints the passages the comments quote
 // (CSS Custom Highlight API) and marks the paragraphs commented as a whole.
@@ -16,6 +17,7 @@ import { Badge, Button, useShape } from '@gitspace/ui';
 import { commentExcerpt } from '@gitspace/protocol-runtime/comments';
 import { Edit02, Lock01, Trash01 } from '@untitledui/icons';
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { anchorLabel, locateAnchor } from './CommentLayer.js';
 import { CommentLayer, type CommentNote } from './context.js';
 import { NoteCard } from '../note-card.js';
@@ -209,9 +211,36 @@ export function CommentCards({ notes, active = null, onActive }: { notes: readon
   </div>;
 }
 
+/** What stands whole: a comment inside one goes under all of it. */
+const WHOLE = '[data-comment-block], [data-call], [data-streamdown="table-wrapper"], [data-streamdown="code-block"], table, pre, blockquote';
+/** What a comment in the text stands under: the outermost block, table, code or quote it is in, else its paragraph,
+ * heading or list item. */
+function placeOf(found: Found | undefined): Element | null {
+  if (!found) return null;
+  const end = found.range?.endContainer, at = (end instanceof Element ? end : end?.parentElement) ?? found.element;
+  let whole: Element | null = null;
+  for (let up = at.closest(WHOLE); up; up = up.parentElement?.closest(WHOLE) ?? null) whole = up;
+  return whole ?? at.closest('p, li, h1, h2, h3, h4, h5, h6') ?? found.element;
+}
+/** The box comments stand in under a place; `data-comment-ui` keeps their words out of what is quoted. */
+function hostUnder(): HTMLElement {
+  const host = document.createElement('div');
+  host.dataset.commentUi = '';
+  host.dataset.commentMargin = 'text';
+  host.className = 'my-2 flex min-w-0 flex-col gap-1.5';
+  return host;
+}
+/** A list item's box stands in the item, after its own words and before the list under it. */
+function putUnder(place: Element, host: HTMLElement): void {
+  if (place.tagName !== 'LI') { place.after(host); return; }
+  place.insertBefore(host, place.querySelector(':scope > ul, :scope > ol'));
+}
+
 /** A document's column with its comment margin. `columnMax` is the column's widest; it stands in the middle, and the
- * margin hangs beside it. `notes`: the comments it shows (the Goal's or a Guide revision's); the chat's when absent. */
-export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: { columnMax: number; notes?: readonly CommentNote[]; children: ReactNode }) {
+ * margin hangs beside it. Null where no margin has room, as in a line of the Inbox: the column is as wide as its place,
+ * and each comment stands in the text, under what it is on. `notes`: the comments it shows (the Goal's or a Guide
+ * revision's); the chat's when absent. */
+export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: { columnMax: number | null; notes?: readonly CommentNote[]; children: ReactNode }) {
   const layer = useContext(CommentLayer);
   const id = useId();
   const outer = useRef<HTMLDivElement>(null);
@@ -228,7 +257,10 @@ export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: 
   const anchors = useRef(new Map<string, Found>());
   /** The paragraphs, headings and list items commented on as a whole: marked, not their text highlighted. */
   const marked = useRef(new Set<Element>());
-  const wide = width >= columnMax + MARGIN_WIDTH + MARGIN_GAP;
+  /** In the text: the box under each commented paragraph, item or block, and the comments that stand in it. */
+  const hosts = useRef(new Map<Element, HTMLElement>()), [under, setUnder] = useState<readonly { host: HTMLElement; ids: readonly string[] }[]>([]);
+  const inText = columnMax === null;
+  const wide = !inText && width >= columnMax + MARGIN_WIDTH + MARGIN_GAP;
   const shown = notes.length > 0;
   const reserved = wide && layer !== null;
   const edge = !wide && layer !== null;
@@ -276,8 +308,19 @@ export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: 
     painted.set(id, ranges);
     paint();
     setTops((current) => current.size === next.size && [...next].every(([key, top]) => current.get(key) === top) ? current : next);
-  }, [signature, tick, wide, id, onScreen]);
-  useEffect(() => () => { painted.delete(id); paint(); for (const element of marked.current) element.removeAttribute('data-comment-marked'); }, [id]);
+    if (!inText) return;
+    const places = Map.groupBy(anchors.current.keys(), (key) => placeOf(anchors.current.get(key)));
+    for (const [place, host] of hosts.current) if (!places.has(place)) { host.remove(); hosts.current.delete(place); }
+    const stand = [...places].flatMap(([place, ids]) => {
+      if (!place) return [];
+      const host = hosts.current.get(place) ?? hostUnder();
+      if (!host.isConnected) putUnder(place, host);
+      hosts.current.set(place, host);
+      return [{ host, ids }];
+    });
+    setUnder((current) => current.length === stand.length && stand.every(({ host, ids }, index) => current[index]?.host === host && current[index].ids.join(' ') === ids.join(' ')) ? current : stand);
+  }, [signature, tick, wide, id, onScreen, inText]);
+  useEffect(() => () => { painted.delete(id); paint(); for (const element of marked.current) element.removeAttribute('data-comment-marked'); for (const host of hosts.current.values()) host.remove(); }, [id]);
 
   // The anchor lit for the comment hovered or opened: its passage, else its element.
   const active = hover ?? focus;
@@ -349,7 +392,7 @@ export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: 
     {children}
     {layer ? <div data-comment-gutter="" className="pointer-events-none absolute inset-y-0 left-full [&>*]:pointer-events-auto" style={{ width: wide ? MARGIN_GAP : EDGE_GUTTER - DOT_STRIP }} /> : null}
   </div>;
-  const dots = shown && !wide ? <div data-comment-margin="edge" className="pointer-events-none absolute inset-y-0 right-0" style={{ width: DOT_STRIP }}>
+  const dots = shown && !wide && !inText ? <div data-comment-margin="edge" className="pointer-events-none absolute inset-y-0 right-0" style={{ width: DOT_STRIP }}>
     {groups.map((group, index) => {
       const top = placed[index] ?? group.anchorTop;
       const state = group.notes.some((note) => note.state === 'staged') ? 'staged' : group.notes.some((note) => note.state === 'note') ? 'note' : 'sent';
@@ -369,12 +412,14 @@ export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: 
   </div> : null;
 
   // Half of what is left of the page is free on each side of the column; what the margin lacks there, the column gives
-  // way by, and only once there are comments to show.
-  const lacks = reserved && shown ? Math.max(0, MARGIN_WIDTH + MARGIN_GAP - (width - columnMax) / 2) : 0;
-  const strip = edge ? { paddingRight: EDGE_GUTTER, paddingLeft: width >= columnMax + 2 * EDGE_GUTTER ? EDGE_GUTTER : undefined } : undefined;
+  // way by, and only once there are comments to show. In the text, the comment icons hang in the space around the column.
+  const lacks = columnMax !== null && reserved && shown ? Math.max(0, MARGIN_WIDTH + MARGIN_GAP - (width - columnMax) / 2) : 0;
+  const strip = !edge ? undefined : inText ? { paddingRight: EDGE_GUTTER - DOT_STRIP, marginRight: DOT_STRIP - EDGE_GUTTER }
+    : { paddingRight: EDGE_GUTTER, paddingLeft: width >= columnMax + 2 * EDGE_GUTTER ? EDGE_GUTTER : undefined };
 
   return <div ref={outer} className="w-full min-w-0">
-    <div ref={row} data-comment-row="" className={reserved ? 'relative mx-auto w-full' : 'relative w-full'} style={reserved ? { maxWidth: columnMax, left: lacks ? -lacks : undefined } : strip}>
+    {under.map(({ host, ids }) => createPortal(notes.filter((note) => ids.includes(note.id)).map((note) => <Card key={note.id} note={note} author={author} onHover={(on) => setHover(on ? note.id : null)} onClose={() => setFocus(null)} />), host, ids.join(' ')))}
+    <div ref={row} data-comment-row="" className={reserved ? 'relative mx-auto w-full' : inText ? 'relative' : 'relative w-full'} style={reserved ? { maxWidth: columnMax ?? undefined, left: lacks ? -lacks : undefined } : strip}>
       {column}{reserved ? null : dots}
       {reserved && shown ? <aside data-comment-margin="wide" aria-label="Comments" className="absolute inset-y-0 left-full" style={{ width: MARGIN_WIDTH, marginLeft: MARGIN_GAP }}>
         {groups.map((group, index) => <div key={group.key} ref={measure(group.key)} className="absolute inset-x-0 flex flex-col gap-1.5 transition-[top] duration-150" style={{ top: placed[index] ?? group.anchorTop }}>
