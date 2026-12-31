@@ -60,7 +60,7 @@ import { serveIngress } from './service-ingress.js';
 import { groupPeople, servePretendGoogle } from './pretend-google.js';
 import { serveServiceTokenRefresh } from './service-tokens.js';
 import { forwardSharedServiceRequest, handleServiceShareRedeem } from './service-shares.js';
-import { SERVICE_COOKIE, SERVICE_FRAME_COOKIE, SERVICE_FRAME_STATE_COOKIE, SERVICE_SHARE_COOKIE, SERVICE_STATE_COOKIE } from '@gitspace/protocol/service-access';
+import { SERVICE_COOKIE, SERVICE_FRAME_COOKIE, SERVICE_FRAME_STATE_COOKIE, SERVICE_SHARE_COOKIE, SERVICE_SHARE_MAX_LINK_TTL_S, SERVICE_STATE_COOKIE } from '@gitspace/protocol/service-access';
 import { admitsServiceFrame, loadsServiceFrame, refuseServiceFrame, SERVICE_FRAME_COOKIE_ATTRIBUTES, serviceFrameAnswer } from './service-frame.js';
 import { SERVICE_TOKEN_REFRESH_PATH } from '@gitspace/protocol-environment';
 import { ServiceSessions, ServiceSessionSchema, ServiceVisitSchema, sameServiceCaller, type ServiceSession, type ServiceVisit, type ServiceWorkspace, serviceCookie, safeServiceReturn, SERVICE_SESSION_MS } from './service-sessions.js';
@@ -1553,12 +1553,12 @@ export default {
         const share = cookie ? await acrossRelease(() => env.HOSTED_ROUTES.getByName(url.hostname).validateShareCookie(env.ACCOUNT_ID, cookie)) : null;
         return share && { workspaceId: share.workspaceId, mode: share.mode, shareId: share.shareId, endsAt: share.endsAt, ...(share.githubLogin ? { githubLogin: share.githubLogin } : {}) };
       };
-      // Mode 1: Active time-bounded public open lease — skips cookie auth and origin checks (webhooks, demos, mobile). A
-      // visitor of another share stays its visitor, so the end of the public link leaves what they have open.
+      // Mode 1: Active time-bounded public open lease, or this path open for a webhook — skips cookie auth and origin checks
+      // (webhooks, demos, mobile). A visitor of another share stays its visitor, so the end of the public link leaves what
+      // they have open. An open path has no end: one of its connections lasts a week at most.
       if (resolved?.publicShare && resolved.publicShare.tenant === env.ACCOUNT_ID && !url.pathname.startsWith('/__gitspace/')) {
-        return forwardSharedServiceRequest(env, request, resolved, await linkVisit() ?? {
-          workspaceId: resolved.publicShare.workspaceId, mode: 'public', shareId: resolved.publicShare.id, endsAt: Date.parse(resolved.publicShare.expiresAt),
-        });
+        const { workspaceId, mode, id, expiresAt } = resolved.publicShare;
+        return forwardSharedServiceRequest(env, request, resolved, await linkVisit() ?? { workspaceId, mode, shareId: id, endsAt: expiresAt === null ? Date.now() + SERVICE_SHARE_MAX_LINK_TTL_S * 1000 : Date.parse(expiresAt) });
       }
       // Modes 2 & 3: One-time share-link or GitHub-share callback redemption onto a hostname-scoped HttpOnly cookie.
       const shareRedeem = hostedServiceUrlKind(url.hostname) === 'workspace' ? await handleServiceShareRedeem(env, request, url) : null;

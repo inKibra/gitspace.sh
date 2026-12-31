@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { hostedServiceUrlKind } from '@gitspace/protocol';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import { projectRepositories } from '@gitspace/protocol/project-authority';
+import { ServiceIngressPathSchema } from '@gitspace/protocol-environment';
 import {
   SERVICE_SHARE_COOKIE,
   SERVICE_SHARE_DEFAULT_LINK_TTL_S,
@@ -120,7 +121,7 @@ export function repositoryUnreadText(repository: string): string {
 function toView(hostname: string, record: StoredServiceShare, maker: { name: string; revocable: boolean }, oneTimeToken: string | null = null): ServiceShareView {
   const shareUrl = record.mode === 'link'
     ? (oneTimeToken ? `https://${hostname}/__gitspace/share/${oneTimeToken}` : null)
-    : `https://${hostname}`;
+    : `https://${hostname}${record.path?.replace(/\*$/u, '') ?? ''}`;
   return {
     id: record.id,
     hostname,
@@ -133,8 +134,17 @@ function toView(hostname: string, record: StoredServiceShare, maker: { name: str
     revokedAt: record.revokedAt,
     repositories: record.repositories,
     label: record.label,
+    path: record.path,
     shareUrl,
   };
+}
+
+/** The path of a `route` share as typed, or why it can't be one. */
+function openPath(typed: string | null | undefined): string {
+  const parsed = ServiceIngressPathSchema.safeParse(typed?.trim() ?? '');
+  if (!parsed.success) throw new Error('A webhook address needs a path like /webhooks/stripe, or one ending in /* for every path below it');
+  if (parsed.data === '/' || parsed.data === '/*') throw new Error('Name one path, like /webhooks/stripe. To open the whole service, use an open lease.');
+  return parsed.data;
 }
 
 function resolveExpiry(mode: ServiceShareMode, ttlSeconds: number | null | undefined, nowMs: number): string | null {
@@ -151,6 +161,10 @@ function resolveExpiry(mode: ServiceShareMode, ttlSeconds: number | null | undef
       throw new Error(`Share links must be between 1 minute and ${SERVICE_SHARE_MAX_LINK_TTL_S / 86400} days`);
     }
     return new Date(nowMs + Math.floor(ttl) * 1000).toISOString();
+  }
+  if (mode === 'route') {
+    if (ttlSeconds !== null && ttlSeconds !== undefined) throw new Error('A webhook address has no duration: it stays open until it is revoked, or the workspace is archived');
+    return null;
   }
   // mode === 'github': optional TTL (null = until revoked, or up to 7 days)
   if (ttlSeconds === null || ttlSeconds === undefined) return null;
@@ -179,7 +193,7 @@ export async function serviceSharesView(env: Env, viewer: ProjectViewer, project
     url: `https://${hostname}`,
     repositories,
     shares: stored.map(entry => toView(hostname, entry, { name: names.get(entry.createdBy) ?? entry.createdBy, revocable: refused === null || entry.createdBy === viewer.principalId })),
-    refusals: { public: shareRefusal('public', visibility, refused), link: shareRefusal('link', visibility, refused), github: noSignIn ?? (another ? `On GitHub, ${another.repository} is a different repository now from the one this project was connected to. An Owner or Admin says which is right in Settings › People & roles.` : shareRefusal('github', visibility, refused)) },
+    refusals: { public: shareRefusal('public', visibility, refused), link: shareRefusal('link', visibility, refused), route: shareRefusal('route', visibility, refused), github: noSignIn ?? (another ? `On GitHub, ${another.repository} is a different repository now from the one this project was connected to. An Owner or Admin says which is right in Settings › People & roles.` : shareRefusal('github', visibility, refused)) },
   };
 }
 
@@ -190,11 +204,14 @@ export async function createServiceShare(env: Env, viewer: ProjectViewer, input:
   mode: ServiceShareMode;
   ttlSeconds?: number | null;
   label?: string | null;
+  /** The one path a `route` share opens. */
+  path?: string | null;
 }): Promise<CreateServiceShareResult> {
   const hostname = normalizeHostname(env, input.hostname);
   const nowMs = Date.now();
   const createdAt = new Date(nowMs).toISOString();
   const expiresAt = resolveExpiry(input.mode, input.ttlSeconds, nowMs);
+  const path = input.mode === 'route' ? openPath(input.path) : null;
   const repositories = input.mode === 'github' ? await projectGitHubRepositories(env, input.projectId) : [];
   if (input.mode === 'github' && repositories.length === 0) {
     throw new Error('GitHub repo sharing requires at least one GitHub repository attached to this project');
@@ -231,6 +248,7 @@ export async function createServiceShare(env: Env, viewer: ProjectViewer, input:
     createdBy: viewer.principalId,
     createdAt,
     expiresAt,
+    path,
     outside: refused === null,
   }));
   // A role changed while the share was made: it ends as one made before the change does.

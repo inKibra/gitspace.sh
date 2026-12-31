@@ -43,15 +43,18 @@ function formatRemaining(expiresAt: string | null): string {
 
 function shareBadgeText(share: ServiceShareView): string {
   if (share.mode === 'public') return `Public · ${formatRemaining(share.expiresAt)}`;
+  if (share.mode === 'route') return `Webhook · ${share.path}`;
   if (share.mode === 'github') return `GitHub · ${share.repositories[0] ?? 'repo'}${share.repositories.length > 1 ? ` +${share.repositories.length - 1}` : ''}`;
   return share.label ? `Link · ${share.label}` : `Link · ${formatRemaining(share.expiresAt)}`;
 }
 
 const MODES = [
   { mode: 'public', label: 'Open lease (Public URL)', detail: 'Anyone with the direct URL can access this service until the lease expires. Allows webhooks and cross-origin callbacks.' },
+  { mode: 'route', label: 'Webhook address (one path)', detail: 'Everyone can call one path, such as /webhooks/stripe, until you revoke it. The rest of the service stays private.' },
   { mode: 'link', label: 'Share link (Private token URL)', detail: 'Generates an unguessable URL that sets a browser cookie scoped to this service. Direct visits to the bare URL stay private.' },
   { mode: 'github', label: 'GitHub repo access', detail: '' },
 ] as const satisfies readonly { mode: ServiceShareMode; label: string; detail: string }[];
+const ACTIONS: Record<ServiceShareMode, string> = { public: 'Enable public lease', route: 'Open this address', link: 'Create share link', github: 'Enable GitHub sign-in' };
 
 function ShareServiceDialog({
   spaceId,
@@ -72,12 +75,13 @@ function ShareServiceDialog({
   const [linkTtl, setLinkTtl] = useState<number>(SERVICE_SHARE_DEFAULT_LINK_TTL_S);
   const [githubTtl, setGithubTtl] = useState<number | null>(null);
   const [label, setLabel] = useState('');
+  const [path, setPath] = useState('');
   const [created, setCreated] = useState<ServiceShareView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refusals: Record<ServiceShareMode, string | null> = { ...view.refusals, github: view.repositories.length === 0 ? 'Unavailable: this project has no GitHub repository attached.' : view.refusals.github };
-  const ttlSeconds = mode === 'public' ? publicTtl : mode === 'link' ? linkTtl : githubTtl;
+  const ttlSeconds = mode === 'public' ? publicTtl : mode === 'link' ? linkTtl : mode === 'github' ? githubTtl : null;
 
   const create = (): void => {
     if (busy) return;
@@ -90,6 +94,7 @@ function ShareServiceDialog({
         mode,
         ttlSeconds,
         ...(label.trim() ? { label: label.trim() } : {}),
+        ...(mode === 'route' ? { path: path.trim() } : {}),
       });
       if (result.status === 'error') throw result.error;
       setCreated(result.value.share);
@@ -113,18 +118,20 @@ function ShareServiceDialog({
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>Share service</DialogTitle>
-        <DialogDescription>Grant temporary external access to <code className="font-mono">{hostname}</code>. You can revoke any share immediately.</DialogDescription>
+        <DialogDescription>Let people or programs outside the workspace reach <code className="font-mono">{hostname}</code>. You can revoke any share immediately.</DialogDescription>
       </DialogHeader>
       {created ? <section aria-label="Created service share" className="space-y-3 text-caption">
-        {created.shareUrl ? <InputCopy label={created.mode === 'link' ? 'Private share link (shown once)' : 'Shared service URL'} value={created.shareUrl} /> : null}
+        {created.shareUrl ? <InputCopy label={created.mode === 'link' ? 'Private share link (shown once)' : created.mode === 'route' ? 'Webhook address' : 'Shared service URL'} value={created.shareUrl} /> : null}
         <p className="text-muted-foreground text-pretty">
           {created.mode === 'public'
             ? `Open public lease active until ${created.expiresAt ? new Date(created.expiresAt).toLocaleString() : 'revoked'}. Anyone with this URL can reach the service (including webhooks).`
-            : created.mode === 'link'
-              ? 'Copy this link now — the token is only shown once. Visiting it sets an HttpOnly cookie scoped to this service.'
-              : `Visitors can sign in with GitHub if they have read access to ${created.repositories.join(', ')}.`}
+            : created.mode === 'route'
+              ? `Give this address to the sender${created.path?.endsWith('*') ? ', with any path below it' : ''}. It stays open until you revoke it or archive the workspace. Your app has to check who sent each request.`
+              : created.mode === 'link'
+                ? 'Copy this link now — the token is only shown once. Visiting it sets an HttpOnly cookie scoped to this service.'
+                : `Visitors can sign in with GitHub if they have read access to ${created.repositories.join(', ')}.`}
         </p>
-        <Button variant="secondary" size="compact" onClick={() => { setCreated(null); setLabel(''); }}>Create another share</Button>
+        <Button variant="secondary" size="compact" onClick={() => { setCreated(null); setLabel(''); setPath(''); }}>Create another share</Button>
       </section> : <div className="space-y-3 text-caption">
         <fieldset className="space-y-2">
           <legend className="text-xs font-medium text-foreground">Sharing mode</legend>
@@ -139,7 +146,7 @@ function ShareServiceDialog({
             </label>;
           })}
         </fieldset>
-        <div className="space-y-1">
+        {mode === 'route' ? null : <div className="space-y-1">
           <label className="block text-xs font-medium text-foreground" htmlFor="service-share-ttl">Duration</label>
           {mode === 'public' ? (
             <select id="service-share-ttl" aria-label="Duration" className="min-h-10 w-full rounded-md bg-surface-3 px-3 text-caption" value={publicTtl} disabled={busy} onChange={event => setPublicTtl(Number(event.target.value))}>
@@ -154,9 +161,12 @@ function ShareServiceDialog({
               {GITHUB_TTLS.map(option => <option key={option.label} value={option.seconds === null ? 'none' : String(option.seconds)}>{option.label}</option>)}
             </select>
           )}
-        </div>
+        </div>}
         {mode === 'link' ? (
           <InputGroup><InputField index={0} label="Label (optional)" placeholder="PM demo" value={label} onChange={setLabel} /></InputGroup>
+        ) : null}
+        {mode === 'route' ? (
+          <InputGroup><InputField index={0} label="Path" placeholder="/webhooks/stripe" value={path} onChange={setPath} /></InputGroup>
         ) : null}
       </div>}
 
@@ -165,7 +175,7 @@ function ShareServiceDialog({
         <ul className="space-y-1.5">
           {view.shares.map(share => <li key={share.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-1.5">
             <span className="flex flex-wrap items-center gap-1.5">
-              <Badge size="compact" color={share.mode === 'public' ? 'orange' : 'blue'}>{shareBadgeText(share)}</Badge>
+              <Badge size="compact" color={share.mode === 'public' || share.mode === 'route' ? 'orange' : 'blue'}>{shareBadgeText(share)}</Badge>
               <span className="text-muted-foreground">by {share.createdByName} · {share.expiresAt ? `expires ${new Date(share.expiresAt).toLocaleString()}` : 'no expiry'}</span>
             </span>
             {share.revocable ? <Button variant="ghost" size="compact" disabled={busy} onClick={() => revoke(share.id)}>Revoke</Button> : null}
@@ -176,8 +186,8 @@ function ShareServiceDialog({
       {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
       <DialogFooter>
         <Button variant="secondary" disabled={busy} onClick={onClose}>Close</Button>
-        {created ? null : <Button variant="primary" loading={busy} disabled={busy || refusals[mode] !== null} onClick={create}>
-          {mode === 'public' ? 'Enable public lease' : mode === 'link' ? 'Create share link' : 'Enable GitHub sign-in'}
+        {created ? null : <Button variant="primary" loading={busy} disabled={busy || refusals[mode] !== null || (mode === 'route' && !path.trim())} onClick={create}>
+          {ACTIONS[mode]}
         </Button>}
       </DialogFooter>
     </DialogContent>

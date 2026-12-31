@@ -521,7 +521,7 @@ describe('services', () => {
     const registry = env.HOSTED_ROUTES.getByName(hostname);
     const lease = () => control('team-mac', 'project.routes.lease', { projectId: STOREFRONT, route: route('team-mac', hostname, TILL) });
     const shared = async () => {
-      await registry.createShare({ id: crypto.randomUUID(), tenant: env.ACCOUNT_ID, workspaceId: TILL, mode: 'public', tokenHash: null, repositories: [], label: null, createdBy: env.ACCOUNT_ID, createdAt: new Date().toISOString(), expiresAt: null, outside: true });
+      await registry.createShare({ id: crypto.randomUUID(), tenant: env.ACCOUNT_ID, workspaceId: TILL, mode: 'public', tokenHash: null, repositories: [], label: null, createdBy: env.ACCOUNT_ID, createdAt: new Date().toISOString(), expiresAt: null, path: null, outside: true });
       expect(await registry.listShares(env.ACCOUNT_ID, TILL)).toHaveLength(1);
     };
     const checkout = await attach('team-mac', STOREFRONT, TILL);

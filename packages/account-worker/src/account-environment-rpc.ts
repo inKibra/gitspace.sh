@@ -299,7 +299,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     try {
       const { projectId } = await authorityFor(input.spaceId);
       return ok(await createServiceShare(env, viewer, {
-        projectId, spaceId: input.spaceId, hostname: input.hostname, mode: input.mode, ttlSeconds: input.ttlSeconds, label: input.label,
+        projectId, spaceId: input.spaceId, hostname: input.hostname, mode: input.mode, ttlSeconds: input.ttlSeconds, label: input.label, path: input.path,
       }));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'create service share', message: error instanceof Error ? error.message : String(error) }));

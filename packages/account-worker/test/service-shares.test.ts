@@ -212,6 +212,31 @@ describe('3-mode hosted service sharing', () => {
     expect(after.headers.get('location')).toContain('/service-access');
   });
 
+  it('a webhook address: everybody reaches its path, no other, for as long as nobody ends it', async () => {
+    const forwarded = await connectMachine();
+    await seedProjectAndRoute();
+    await endAll();
+    const open = (path: string, ttlSeconds?: number) => createServiceShare(env, OWNER, { projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode: 'route', path, ttlSeconds });
+    const post = (path: string) => exports.default.fetch(new Request(`https://${URL_HOST}${path}`, { method: 'POST', headers: { origin: 'https://api.stripe.com', 'stripe-signature': 't=1' }, body: '{}', redirect: 'manual' }));
+    await expect(open('/webhooks/stripe', 3600)).rejects.toThrow('has no duration');
+    await expect(open('/*')).rejects.toThrow('To open the whole service, use an open lease');
+    await expect(open('webhooks')).rejects.toThrow('needs a path like');
+
+    const { share: stripe } = await open('/webhooks/stripe');
+    expect(stripe).toMatchObject({ mode: 'route', path: '/webhooks/stripe', expiresAt: null, shareUrl: `https://${URL_HOST}/webhooks/stripe` });
+    expect((await post('/webhooks/stripe')).status).toBe(200);
+    expect([forwarded[0]?.method, forwarded[0]?.headers.get('stripe-signature'), forwarded[0]?.headers.get('x-gitspace-share-mode')]).toEqual(['POST', 't=1', 'route']);
+    for (const path of ['/webhooks/stripe/more', '/webhooks', '/', '/orders']) expect((await post(path)).status, path).toBe(403);
+    expect(forwarded).toHaveLength(1);
+
+    // Another path is another address; the same one again replaces the first.
+    const again = await open('/webhooks/stripe'), below = await open('/hooks/*');
+    expect(below.view.shares.map(({ id, path }) => [id, path]).toSorted()).toEqual([[again.share.id, '/webhooks/stripe'], [below.share.id, '/hooks/*']].toSorted());
+    expect((await post('/hooks/github/push')).status).toBe(200);
+    await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, again.share.id);
+    expect([(await post('/webhooks/stripe')).status, (await post('/hooks/github')).status]).toEqual([403, 200]);
+  });
+
   it('Mode 2 (private share link): keeps bare URL private, redeems token onto HttpOnly cookie, strips cookie to app, and revokes live', async () => {
     const forwarded = await connectMachine();
     await seedProjectAndRoute();
@@ -334,11 +359,12 @@ describe('who may share a service outside the team', () => {
     for (const mode of ['public', 'link'] as const) {
       expect((await share(LEAD, mode)).share).toMatchObject({ mode, createdBy: LEAD.principalId, revocable: true });
       for (const viewer of [ENGINEER, ADMIN]) await expect(share(viewer, mode)).rejects.toThrow(`Your project role in Shares Project (Engineer) ${PERMISSION}`);
+      await expect(createServiceShare(env, ENGINEER, { projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode: 'route', path: '/webhooks/stripe' })).rejects.toThrow(PERMISSION);
     }
     await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId: PROJECT, principalId: ADMIN.principalId, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
     for (const mode of ['public', 'link'] as const) expect((await share(ADMIN, mode)).share.mode).toBe(mode);
     expect((await serviceSharesView(env, ENGINEER, PROJECT, WORKSPACE, URL_HOST)).refusals.public).toContain(PERMISSION);
-    expect((await serviceSharesView(env, LEAD, PROJECT, WORKSPACE, URL_HOST)).refusals).toEqual({ public: null, link: null, github: null });
+    expect((await serviceSharesView(env, LEAD, PROJECT, WORKSPACE, URL_HOST)).refusals).toEqual({ public: null, link: null, github: null, route: null });
   });
 
   it('GitHub access takes it only when no repository is known to be private; one GitHub could not be asked about counts as public', async () => {
@@ -437,7 +463,7 @@ describe('who may share a service outside the team', () => {
     const reason = 'Visitors sign in through the team’s GitHub App, and this team has none. An Owner sets it up in Settings › GitHub.';
     for (const viewer of [OWNER, ENGINEER]) await expect(share(viewer, 'github')).rejects.toThrow(reason);
     const view = await serviceSharesView(env, OWNER, PROJECT, WORKSPACE, URL_HOST);
-    expect(view.refusals).toEqual({ public: null, link: null, github: reason });
+    expect(view.refusals).toEqual({ public: null, link: null, github: reason, route: null });
     expect(view.shares).toEqual([]);
   });
 

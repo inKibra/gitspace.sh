@@ -1733,7 +1733,7 @@ export const getWorkspaceServiceSharesContract = gitspaceRpc
   .errors({ EnvironmentFailure: rpcErrors.environmentFailure, OperationFailed: rpcErrors.operationFailed })
   .query();
 
-/** Grants a time-bounded share on a workspace service URL (public open lease, private share link, or GitHub repo access). */
+/** Grants a share on a workspace service URL: a public open lease, a private share link, GitHub repo access, or one `path` open until it is ended (`route`). */
 export const createWorkspaceServiceShareContract = gitspaceRpc
   .procedure()
   .input(wire.object({
@@ -1742,6 +1742,7 @@ export const createWorkspaceServiceShareContract = gitspaceRpc
     mode: runtimeWire(ServiceShareModeSchema, 'gitspace/service-share-mode/v1'),
     ttlSeconds: wire.optional(wire.nullable(wire.number)),
     label: wire.optional(wire.nullable(wire.string)),
+    path: wire.optional(wire.nullable(wire.string)),
   }))
   .output(runtimeWire(CreateServiceShareResultSchema, 'gitspace/service-share-created/v1'))
   .errors({ EnvironmentFailure: rpcErrors.environmentFailure, OperationFailed: rpcErrors.operationFailed })

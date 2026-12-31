@@ -61,7 +61,8 @@ export function verifyServiceAssertion(input: { header: string | null; publicKey
   } catch { return null; }
 }
 
-export const SERVICE_SHARE_MODES = ['public', 'link', 'github'] as const;
+/** `route`: one path of the service, open to everybody until it is ended, as for a webhook's sender. */
+export const SERVICE_SHARE_MODES = ['public', 'link', 'github', 'route'] as const;
 export const ServiceShareModeSchema = z.enum(SERVICE_SHARE_MODES);
 export type ServiceShareMode = z.infer<typeof ServiceShareModeSchema>;
 /** Hard upper bounds for service share leases. Public open leases are strictly short-lived. */
@@ -84,7 +85,9 @@ export const ServiceShareViewSchema = z.object({
   revokedAt: z.string().datetime().nullable(),
   repositories: z.array(z.string().min(1)),
   label: z.string().max(120).nullable(),
-  /** Direct URL for public/github shares; one-time redemption URL returned only when a link share is created. */
+  /** The one path a `route` share opens, exact or ending in `/*`; null for the others, which open the whole service. */
+  path: z.string().nullable(),
+  /** Direct URL for public/github/route shares; one-time redemption URL returned only when a link share is created. */
   shareUrl: z.string().url().nullable(),
 }).strict();
 export type ServiceShareView = z.infer<typeof ServiceShareViewSchema>;
@@ -95,7 +98,7 @@ export const ServiceSharesViewSchema = z.object({
   repositories: z.array(z.string().min(1)),
   shares: z.array(ServiceShareViewSchema),
   /** Why the reader may not make each kind of share; null where they may. */
-  refusals: z.object({ public: z.string().nullable(), link: z.string().nullable(), github: z.string().nullable() }).strict(),
+  refusals: z.object({ public: z.string().nullable(), link: z.string().nullable(), github: z.string().nullable(), route: z.string().nullable() }).strict(),
 }).strict();
 export type ServiceSharesView = z.infer<typeof ServiceSharesViewSchema>;
 
