@@ -1906,7 +1906,8 @@ const people = new ChromePeople(chrome, {
     const found = (await workspaceGroups()).find(({ record }) => record.groupId === groupId);
     return found ? chrome.tabs.query({ groupId: found.group.id }) : [];
   },
-  changed(groupId) { for (const [targetId, entry] of toolbarTabs) if (entry.groupId === groupId) void overlay(targetId); },
+  // Each tab in front shows it; one behind draws its bar again once it comes to the front.
+  changed() { void showActiveGroupTabs().catch(() => {}); },
 });
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => { if (change.status === 'loading' && tab.url) void people.navigated(tabId, tab.url).catch(() => {}); });
 // Closing a workspace's group, or Chrome, makes you yourself again.
@@ -2391,6 +2392,8 @@ async function addTab({ tabId, projectId, workspaceId }) {
   const identity = await stored('identity');
   if (!identity) throw new Error('Human pairing required');
   await workspaceRequest(GITSPACE_ACCOUNT_URL, identity, { op: 'add', projectId, workspaceId, targetId });
+  // Chrome told of a new group before its record was written: the tab gets its toolbar now.
+  await showGroupTab(tabId).catch(() => {});
 }
 /** Opens GitSpace at the page `path` gives for a group's workspace. */
 async function openWorkspace(groupId, path) {

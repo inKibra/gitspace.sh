@@ -106,7 +106,7 @@ describe('adding a tab to a workspace from the popup', () => {
   });
 
   it('choosing a workspace with no group here makes its group, in the workspace’s colour and titled as the agent’s are', async () => {
-    const chrome = await adding();
+    const chrome = await adding({ addTab: true, comments: true });
     // Checkout's Chrome group was closed.
     chrome.groups.delete(7);
     for (const tab of chrome.tabs.values()) if (tab.groupId === 7) tab.groupId = -1;
@@ -124,6 +124,8 @@ describe('adding a tab to a workspace from the popup', () => {
     expect(chrome.groups.get(groupId)).toMatchObject({ title: 'Checkout', color: 'cyan' });
     expect(heading(popup)).toBe('This tab · elsewhere.example · in Checkout');
     expect(button(popup, '✓ comment')).toMatchObject({ disabled: false });
+    // The tab you look at has the workspace's bar at once, not only after you were on another.
+    expect(chrome.overlays('target-9').at(-1)).toMatchObject({ show: { mode: 'idle', workspace: 'Checkout' } });
   });
 
   it('a workspace whose project has not approved this Chrome cannot be chosen; Approve… opens this Chrome in GitSpace’s Settings › Browsers; a refusal says why and leaves the tab where it is', async () => {
