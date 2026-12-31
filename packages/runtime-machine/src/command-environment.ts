@@ -59,8 +59,9 @@ export async function checkoutTerminalEnvironment(roots: CheckoutRoots, revision
 }
 
 /** Whose command it is: the checkout's roots, the project's current saved Environment revision's `terminal` (null with
- * none), and the project (null for a checkout with none) and workspace. */
-export type WorkspaceCommandScope = { roots: CheckoutRoots; revision: EnvironmentRevisionTerminal | null; projectId: string | null; workspaceId: string };
+ * none), the variables the account gives commands of the workspace, and the project (null for a checkout with none) and
+ * workspace. */
+export type WorkspaceCommandScope = { roots: CheckoutRoots; revision: EnvironmentRevisionTerminal | null; variables?: Readonly<Record<string, string>>; projectId: string | null; workspaceId: string };
 
 /** Space API and OIDC endpoint variables derived from `GITSPACE_CONTROL_URL` (and loopback `GITSPACE_OIDC_BROKER_URL` when active). */
 export function spaceApiCommandEnvironment(
@@ -133,8 +134,8 @@ function linkEnvironment(environment: Record<string, string>): Record<string, st
 /** A workspace command's base environment: the inherited machine variables (`inheritedCommandEnvironment`), the
  * workspace's own `TMPDIR`/`TMP`/`TEMP` (`prepareWorkspaceTempDir`; the machine's without one), `GITSPACE_PROJECT_ID`
  * (with a project), `GITSPACE_WORKSPACE_ID`, Space API / OIDC URLs when `GITSPACE_CONTROL_URL` is set, and the machine's
- * platform (`machinePlatformEnvironment`), with the project's command environment applied
- * (`checkoutTerminalEnvironment`), and what opens links (`linkEnvironment`). */
+ * platform (`machinePlatformEnvironment`), and what the account gives (`variables`), with the project's command
+ * environment applied (`checkoutTerminalEnvironment`), and what opens links (`linkEnvironment`). */
 export async function workspaceCommandEnvironment(scope: WorkspaceCommandScope): Promise<Record<string, string>> {
   const temporary = await prepareWorkspaceTempDir(scope.workspaceId);
   return linkEnvironment(await checkoutTerminalEnvironment(scope.roots, scope.revision, {
@@ -144,5 +145,6 @@ export async function workspaceCommandEnvironment(scope: WorkspaceCommandScope):
     GITSPACE_WORKSPACE_ID: scope.workspaceId,
     ...spaceApiCommandEnvironment(scope.workspaceId),
     ...machinePlatformEnvironment(),
+    ...scope.variables,
   }));
 }

@@ -357,7 +357,7 @@ test('a bash command sent to the machine runs through its bash operation: GitHub
     attachment: RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['bash'], updatedAt: new Date().toISOString() }),
     rootPath: repo, executionSecret, prerequisitesComplete: true,
   });
-  const environmentRevision = async () => ({ n: 1, terminal: { env: { REVISION_MODE: 'revision' } } });
+  const environmentRevision = async () => ({ revision: { n: 1, terminal: { env: { REVISION_MODE: 'revision' } } }, variables: {} });
   const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
   // Wired as `createMachineExecutor` wires the machine's operations.
   const executor = new MachineExecutor({
@@ -396,7 +396,7 @@ test('proc start runs a process with the workspace command environment, as bash 
   const root = mkdtempSync(join(tmpdir(), 'machine-proc-environment-'));
   const repo = join(root, 'repo');
   git(root, 'init', '-q', '-b', 'main', repo);
-  const environmentRevision = async () => ({ n: 1, terminal: { env: { REVISION_MODE: 'revision' } } });
+  const environmentRevision = async () => ({ revision: { n: 1, terminal: { env: { REVISION_MODE: 'revision' } } }, variables: { GOOGLE_CLIENT_ID: 'workspace.pretend' } });
   // The checkout's supervisor starts from this process, so it carries the variable; the process must not.
   process.env.MACHINE_ONLY_VARIABLE = 'machine';
   const operations = machineOperationalTools({
@@ -421,7 +421,7 @@ test('proc start runs a process with the workspace command environment, as bash 
     const logs = await client.request({ op: 'logs', name: 'environment', lines: 1_000 });
     if (logs.op !== 'logs') throw new Error('Expected a logs response');
     const seen = Object.fromEntries(logs.text.split('\n').filter(Boolean).map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
-    const base = await workspaceCommandEnvironment({ roots: { workspace: repo, firstRepository: repo }, revision: await environmentRevision(), projectId: 'project', workspaceId: 'workspace' });
+    const base = await workspaceCommandEnvironment({ roots: { workspace: repo, firstRepository: repo }, ...await environmentRevision(), projectId: 'project', workspaceId: 'workspace' });
     expect(seen).toEqual({ ...base, SPEC_VARIABLE: 'spec' });
     expect(seen).toMatchObject({ REVISION_MODE: 'revision', GITSPACE_WORKSPACE_ID: 'workspace', GITSPACE_MACHINE_PLATFORM: `${process.platform}-${process.arch}` });
     // It is still the workspace's own process.
@@ -441,7 +441,7 @@ test('after its supervisor restarts, a proc process restarts with the workspace 
   // The checkout's supervisor starts from this process, so it carries the variable; the process must not.
   process.env.MACHINE_ONLY_VARIABLE = 'machine';
   const operations = machineOperationalTools({
-    get environments() { return unexpected(); }, get services() { return unexpected(); }, reportProcessExit: async () => {}, get authority() { return unexpected(); }, environmentRevision: async () => revision, get mcp() { return unexpected(); },
+    get environments() { return unexpected(); }, get services() { return unexpected(); }, reportProcessExit: async () => {}, get authority() { return unexpected(); }, environmentRevision: async () => ({ revision, variables: {} }), get mcp() { return unexpected(); },
     get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get commitHooks() { return unexpected(); },
     get shells() { return unexpected(); }, get scriptSecrets() { return unexpected(); }, get scriptUnlock() { return unexpected(); }, get scriptPrompts() { return unexpected(); },
   });

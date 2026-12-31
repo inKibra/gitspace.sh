@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { z } from 'zod';
 import { RuntimeContentSchema, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { ApplyPatchArgumentsSchema, applyTextEdits, prepareV4APatch, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeBashCommandArgumentsSchema, RuntimeFindArgumentsSchema, RuntimeGrepArgumentsSchema, RuntimeAstGrepArgumentsSchema, RuntimeAstEditArgumentsSchema, RuntimeAstResolveArgumentsSchema } from '@gitspace/protocol-runtime';
-import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
+import type { WorkspaceEnvironment } from '@gitspace/protocol/environment-revisions';
 import { checkpointRepository, type LocalAttachment, type ExecutorJournal } from './journal.js';
 import { proposalPath, stageProposal, resolveProposal } from './ast-proposals.js';
 import type { RunExecutorCommand } from './commands.js';
@@ -20,9 +20,9 @@ import type { ExecutorCall } from './executor.js';
 export type ExecutorContent = z.infer<typeof RuntimeContentSchema>[];
 /** `call`: absent for a call that may be made any number of times. */
 export type ExecutorOperationHandler = (dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal, call?: ExecutorCall) => Promise<ExecutorContent>;
-/** `environmentRevision`: the project's current saved Environment revision's command environment
- * (`project.environment.revision`), null while the project has none. `call`: what the tool's operation is handed. */
-export type MachineToolOptions = { journal?: ExecutorJournal; runCommand: RunExecutorCommand; operations?: Record<string, ExecutorOperationHandler>; environmentRevision(projectId: string): Promise<EnvironmentRevisionTerminal | null>; call?: ExecutorCall };
+/** `environmentRevision`: the project's current saved Environment revision's command environment and the workspace's
+ * variables (`project.environment.revision`); null for neither. `call`: what the tool's operation is handed. */
+export type MachineToolOptions = { journal?: ExecutorJournal; runCommand: RunExecutorCommand; operations?: Record<string, ExecutorOperationHandler>; environmentRevision(projectId: string, workspaceId: string): Promise<WorkspaceEnvironment | null>; call?: ExecutorCall };
 const ProposalSchema = z.object({ changes: z.array(z.object({ path: z.string(), before: z.string(), after: z.string() })) });
 
 /** The machine's scratch space, open to file tools as it is to bash: agents keep work there that is not the checkout's. */
@@ -53,7 +53,8 @@ export interface CheckoutBash {
  * (`workspaceCommandEnvironment`), then `options.environment`'s.
  * Answers `Exit code: N` and the output on the lines after it. */
 export async function runCheckoutBash(dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal, bash: CheckoutBash, options: BashCommandOptions): Promise<ExecutorContent> {
-  const checkout = await workspaceCommandEnvironment({ roots: { workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, revision: await options.environmentRevision(local.attachment.projectId), projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId });
+  const { projectId, workspaceId } = local.attachment;
+  const checkout = await workspaceCommandEnvironment({ roots: { workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, revision: null, ...await options.environmentRevision(projectId, workspaceId), projectId, workspaceId });
   const env = options.environment ? await options.environment(checkout) : checkout;
   const cwd = bash.cwd ? await machineFilePath(local.rootPath, bash.cwd) : local.rootPath;
   const result = await options.runCommand({ application: '/bin/bash', args: [...bash.args], cwd, project: local.rootPath, attemptId: dispatch.attemptId, sequence: 0, deadlineAt: dispatch.deadlineAt, signal, env, ...(bash.timeoutMs === undefined ? {} : { timeoutMs: bash.timeoutMs }) });

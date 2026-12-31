@@ -14,7 +14,7 @@ export function WorkspaceSites({ projectId, projectName, sites, onChanged }: { p
   return <section aria-label="Sites this workspace may open" className="flex flex-col gap-2">
     <h3 className="text-body font-medium">Sites this workspace may open</h3>
     {sites.length ? <ul className="flex flex-wrap gap-1.5">{sites.map((site) => <li key={site.pattern} className="inline-flex items-center gap-1 rounded-md bg-surface-3 px-2 py-0.5 font-mono text-caption">{site.pattern}<span className="font-sans text-muted-foreground">· {SITE_LEVEL_LABEL[site.level]}</span></li>)}</ul> : null}
-    <p className="text-caption text-muted-foreground">{sites.length ? 'They come from ' : 'None yet. They come from '}<button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => navigateProductUrl(projectSettingsUrl(projectId, 'sites'))}>Project settings › Sites</button>. Your own Chrome opens one only when your own list allows it too; the cloud browser isn’t limited to these.</p>
+    <p className="text-caption text-muted-foreground">{sites.length ? 'They come from ' : 'None yet. They come from '}<button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => navigateProductUrl(projectSettingsUrl(projectId, 'sites'))}>Project settings › Sites &amp; test people</button>. Your own Chrome opens one only when your own list allows it too; the cloud browser isn’t limited to these.</p>
     {value ? <AddSite label={value.mayAllow ? 'Add site' : 'Propose site'} placeholder="supplier.example" listed={value.sites} known="It is on the project’s list already." disabled={busy} onAdd={async (pattern) => {
       setBusy(true);
       setSaid(null);

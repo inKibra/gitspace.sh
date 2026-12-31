@@ -13,6 +13,7 @@ import { PORTABLE_MANIFEST_FILE, portableManifestSchema, type PortableFile } fro
 import { createWorkerManifest, type WorkerModule } from '@gitspace/protocol/worker-bundle';
 import { writeBrowserRunner } from '@gitspace/browser-runner';
 import { writeInferenceWorker } from '@gitspace/inference-worker';
+import { writePretendSignIn } from '@gitspace/pretend-sign-in';
 
 /**
  * Builders for the three account-owned GitSpace release targets. The
@@ -110,6 +111,8 @@ export async function buildWorkerRelease(root: string, sha: string, outDir: stri
   await writeBrowserRunner(join(root, 'packages/account-worker/src/generated/browser-runner.js'));
   // The inference worker the workspace objects load for model requests (packages/inference-worker).
   await writeInferenceWorker(join(root, 'packages/account-worker/src/generated/inference-worker.js'));
+  // The pretend Google a workspace's object loads for its test people (packages/pretend-sign-in).
+  await writePretendSignIn(join(root, 'packages/account-worker/src/generated/pretend-sign-in.js'));
   return buildWorkerEntrypoint(join(root, 'packages/account-worker/src/index.ts'), sha, outDir);
 }
 

@@ -41,6 +41,8 @@ import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } fr
 import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceGoalHeadSchema, WorkspacePlanStepSchema, WorkspaceRelationsSchema, WorkspaceReportSchema, WorkspaceWaitingSchema, archiveRestack, disbandStack, emptyRelations, emptyWaiting, emptyWorkspaceStatus, leaveStack, leaveStackRefusal, normalizeRelations, openStackMembers, resolveWorkspaceRelations, stackBelow, type PhaseCarrier, type RestackItem, type StackMove, type StackRestack, type WorkspaceFailure, type GitLfsKept, type GitLfsSnapshot, type GitLfsObject, type GitLfsConfirmedObject, type WorkspaceGoalHead, type WorkspacePhase, type WorkspacePlanStep, type WorkspaceRelations, type WorkspaceRelationsInput, type WorkspaceReport, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 import { GitLfsRetention, type RetainedLfsSnapshot } from './git-lfs-retention.js';
 import { ProjectSites, type SiteAsk, type SiteDecision, type StoredSite } from './project-sites.js';
+import { ProjectTestPeople, type StoredTestPeople } from './project-test-people.js';
+import type { TestPeopleChange } from '@gitspace/protocol/test-people';
 import { closeShellsOnLeave } from './secret-shell.js';
 import { notifyMachines } from './machine-notices.js';
 import { repositoriesVisibility } from './service-shares.js';
@@ -2297,6 +2299,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
   private readonly directory: DirectoryPublisher;
   private readonly lfs: GitLfsRetention;
   private readonly siteList: ProjectSites;
+  private readonly testPeopleList: ProjectTestPeople;
   protected override movePolicy(): MovePolicy {
     return { addresses: { hosted_routes: ['hostname'], hosted_pointers: ['hostname', 'pointer_json'], hosted_ingress: ['hostname'] } };
   }
@@ -2307,6 +2310,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     this.directory = new DirectoryPublisher(ctx, env);
     this.lfs = new GitLfsRetention(ctx.storage);
     this.siteList = new ProjectSites(ctx.storage, () => { this.changes.mark('browsers'); this.changes.mark('needs-you'); this.changes.wake(); });
+    this.testPeopleList = new ProjectTestPeople(ctx.storage, () => { this.changes.mark('browsers'); this.changes.wake(); });
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS environment_shared(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL)');
       // One-time: service URLs changed form, and routes from before carried no local service source.
@@ -3041,6 +3045,14 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
   setEnvironmentValue(name: string, value: string | null): Record<string, string> {
     LifecycleMutationSchema.parse({ op: 'value', scope: 'project', name, value });
     return this.applyEnvironmentShared({ values: { [name]: value }, approvals: [], revoked: [] }).values;
+  }
+
+  /** The project's test people and its pretend sign-in (`project-test-people.ts`). */
+  testPeople(): StoredTestPeople { return this.testPeopleList.get(); }
+  changeTestPeople(change: TestPeopleChange, by: string): StoredTestPeople {
+    this.requireProject();
+    this.testPeopleList.change(change, by);
+    return this.testPeopleList.get();
   }
 
   /** The sites this project's agents may open in a Chrome (`project-sites.ts`), and whether it has taken over what its

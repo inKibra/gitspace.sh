@@ -120,6 +120,10 @@ export function parseSignedCallers(text: string): { signedCallers: ServiceIngres
  * saved revision's number and its `terminal`, whose `path` entries are relative to the workspace root. */
 export const EnvironmentRevisionTerminalSchema = z.object({ n: z.number().int().positive(), terminal: BundleTerminalSectionSchema.nullable() }).strict();
 export type EnvironmentRevisionTerminal = z.infer<typeof EnvironmentRevisionTerminalSchema>;
+/** The same for one workspace: with it, the variables GitSpace gives its commands, which the project's own `terminal.env`
+ * goes over. */
+export const WorkspaceEnvironmentSchema = z.object({ revision: EnvironmentRevisionTerminalSchema.nullable(), variables: z.record(z.string(), z.string()) }).strict();
+export type WorkspaceEnvironment = z.infer<typeof WorkspaceEnvironmentSchema>;
 
 export const EnvironmentImportStateSchema = z.enum(['pending', 'proposed', 'done', 'nothing-found']);
 

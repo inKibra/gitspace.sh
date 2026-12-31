@@ -80,6 +80,7 @@
     "./board-watch": "./src/board-watch.ts",
     "./first-steps": "./src/first-steps.ts",
     "./browser-sites": "./src/browser-sites.ts",
+    "./test-people": "./src/test-people.ts",
     "./square": "./src/square.ts",
     "./onboarding": "./src/onboarding.ts",
     "./needs-you": "./src/needs-you.ts",

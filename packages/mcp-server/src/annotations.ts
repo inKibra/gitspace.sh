@@ -205,6 +205,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "projects.sites.decide": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "projects.sites.remove": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
   "projects.sites.answer": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+  "projects.testPeople.get": { "readOnlyHint": true, "openWorldHint": false },
+  "projects.testPeople.change": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "settings.sites.get": { "readOnlyHint": true, "openWorldHint": false },
   "settings.sites.change": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
   "projectRoles.list": { "readOnlyHint": true, "openWorldHint": false },

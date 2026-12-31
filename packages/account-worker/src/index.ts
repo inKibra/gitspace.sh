@@ -57,6 +57,7 @@ import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
 import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname, machineService, NO_SUCH_SERVICE, serviceClosedTo, visibleService } from './service-access.js';
 import { serveIngress } from './service-ingress.js';
+import { servePretendGoogle } from './pretend-google.js';
 import { serveServiceTokenRefresh } from './service-tokens.js';
 import { forwardSharedServiceRequest, handleServiceShareRedeem } from './service-shares.js';
 import { SERVICE_COOKIE, SERVICE_FRAME_COOKIE, SERVICE_FRAME_STATE_COOKIE, SERVICE_SHARE_COOKIE, SERVICE_STATE_COOKIE } from '@gitspace/protocol/service-access';
@@ -1289,6 +1290,10 @@ export default {
       // OAuth for `/mcp` loads on its own routes; the Worker's startup stays free of it.
       const { serveMcpAuthorization } = await import('./mcp-authorization.js');
       return serveMcpAuthorization(request, env, (page) => application.fetch(page, env));
+    }
+    if (url.pathname.startsWith('/pretend-google/') && url.origin === new URL(env.ACCOUNT_URL).origin) {
+      const answered = await servePretendGoogle(request, env, url);
+      if (answered) return answered;
     }
     // Standard OpenID Connect Discovery for GitSpace workload identity & per-workspace Space APIs.
     if (url.pathname === '/.well-known/openid-configuration' && (request.method === 'GET' || request.method === 'HEAD')) {

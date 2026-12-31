@@ -228,7 +228,8 @@ export function machineProcessOperation(options: { services: WorkspaceServiceMan
         }
       };
       // The workspace's command environment, as an agent's `bash` gets it.
-      const commandEnvironment = async () => ({ ...await workspaceCommandEnvironment({ roots: { workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, revision: await options.environmentRevision(local.attachment.projectId), projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId }), ...options.signIns?.pass(local.attachment.workspaceId, { kind: 'command', attemptId: dispatch.attemptId }) });
+      const { projectId, workspaceId } = local.attachment;
+      const commandEnvironment = async () => ({ ...await workspaceCommandEnvironment({ roots: { workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, revision: null, ...await options.environmentRevision(projectId, workspaceId), projectId, workspaceId }), ...options.signIns?.pass(workspaceId, { kind: 'command', attemptId: dispatch.attemptId }) });
       /** An ad hoc process with a ready port gets its machine URL, and a workspace URL only where a pin points one at it. */
       const registerProcess = async (name: string, port: number) => {
         const service: LocalHttpService = { projectId: dispatch.projectId, workspaceId: dispatch.workspaceId, generation: dispatch.generation, source: 'process', name, ports: [{ name: 'http', port }] };

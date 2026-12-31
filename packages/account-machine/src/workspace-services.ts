@@ -309,7 +309,7 @@ export class WorkspaceServiceManager {
   /** A workspace's command environment in the checkout at `roots` (`workspaceCommandEnvironment`), with the project's
    * current revision. */
   async commandEnvironment(roots: CheckoutRoots, projectId: string, workspaceId: string): Promise<Record<string, string>> {
-    return workspaceCommandEnvironment({ roots, revision: await this.checkouts.environmentRevision(projectId), projectId, workspaceId });
+    return workspaceCommandEnvironment({ roots, revision: null, ...await this.checkouts.environmentRevision(projectId, workspaceId), projectId, workspaceId });
   }
   /** A declared service's environment: the workspace's command environment in the checkout at `roots`
    * (`commandEnvironment`), its own `env`, then its ports and the workspace URLs: of the services the project's

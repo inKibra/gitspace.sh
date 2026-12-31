@@ -122,7 +122,7 @@ export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string>
   repositories: 'Repositories',
   inference: 'Inference',
   contacts: 'Contacts',
-  sites: 'Sites',
+  sites: 'Sites & test people',
   environment: 'Environment',
   automations: 'Automations',
 };

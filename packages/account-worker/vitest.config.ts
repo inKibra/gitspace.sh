@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { writeBrowserRunner } from '@gitspace/browser-runner';
 import { writeInferenceWorker } from '@gitspace/inference-worker';
+import { writePretendSignIn } from '@gitspace/pretend-sign-in';
 import { curlBridge } from './test/curl-bridge.js';
 
 const rootPublicKey = ed25519.getPublicKey(Uint8Array.from({ length: 32 }, (_, index) => index + 1));
@@ -12,6 +13,7 @@ const accountId = `u-${createHash('sha256').update(rootPublicKey).digest('hex').
 // The browser runner module is generated, not committed; the session object imports it when a script runs.
 await writeBrowserRunner(new URL('./src/generated/browser-runner.js', import.meta.url));
 await writeInferenceWorker(new URL('./src/generated/inference-worker.js', import.meta.url));
+await writePretendSignIn(new URL('./src/generated/pretend-sign-in.js', import.meta.url));
 
 /** The account Worker under test, with `platform` bound in addition to the account's own bindings, and, for `more`, another
  * main module with more namespaces and buckets. */
