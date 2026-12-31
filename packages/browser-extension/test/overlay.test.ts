@@ -189,13 +189,12 @@ describe('the in-page overlay', () => {
     const stale = window.document.createElement('div');
     stale.setAttribute('data-gitspace-overlay', '');
     window.document.documentElement.appendChild(stale);
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(stale.isConnected).toBe(false);
+    while (stale.isConnected) await new Promise(resolve => setTimeout(resolve, 1));
     expect(window.document.querySelectorAll('[data-gitspace-overlay]')).toHaveLength(2);
     // That earlier toolbar took this one away as it installed.
     ours?.remove();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(ours?.isConnected).toBe(true);
+    // The page tells its observers on its own timer; a toolbar that never comes back runs into the test's own time limit.
+    while (!ours?.isConnected) await new Promise(resolve => setTimeout(resolve, 1));
   });
 
   it('asks the extension to draw it again once nothing refreshed it for 75 s, and leaves when the extension cannot be asked', async () => {
