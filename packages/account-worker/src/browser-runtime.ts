@@ -12,7 +12,8 @@ import type { WorkspaceDrive } from './workspace-drive.js';
 /** Management actions from the Browser tab on your Chrome's workspace group: Stop, Close tab, Focus in Chrome, Take over,
  * Resume agent and Show on page. */
 const CONTROLS: Record<string, true | undefined> = { stop: true, closeTab: true, focusTab: true, takeOver: true, resume: true, commentShow: true };
-type Tab = BrowserSemanticTab & { grant: RuntimeAccountBrowserGrant; channel: BrowserChannel; sessionId: string; stale: boolean; servicePolicy?: BrowserServicePolicy; unsubscribeServices?: () => void; unsubscribe(): void };
+/** `person`: the test person whose window a cloud tab is in, `window` its browser context. */
+type Tab = BrowserSemanticTab & { grant: RuntimeAccountBrowserGrant; channel: BrowserChannel; sessionId: string; stale: boolean; person?: string; window?: string; servicePolicy?: BrowserServicePolicy; unsubscribeServices?: () => void; unsubscribe(): void };
 export type AccountBrowserTransport = {
   open(authorization: RuntimeAccountBrowserAuthorization, signal: AbortSignal): Promise<{ channel: BrowserChannel; targetId: string }>;
   tabs(authorization: RuntimeAccountBrowserAuthorization, signal: AbortSignal): Promise<unknown>;
@@ -32,9 +33,10 @@ export type AccountBrowserTransport = {
   shareConnect(input: { projectId: string; workspaceId: string; shareId: string; secret: string; groupId?: string }): Promise<{ connected: RuntimeBrowserConnectedTab } | { needsGroup: { pairingId: string } }>;
 };
 /** How a cloud tab reaches its workspace's hosted services. `urlPattern` narrows interception to hosted names;
- * `admit` gives the browser its own session for one of the workspace's hostnames, after which the request goes to the
- * network like any page's, so responses stream and WebSockets open. */
-export type AccountBrowserServices = { urlPattern: string; hostname(hostname: string): boolean; workspace: BrowserWorkspaceServiceHostname; admit(hostname: string): Promise<void> };
+ * `admit` gives the browser (its browser context `window`) its own session for one of the workspace's hostnames, after
+ * which the request goes to the network like any page's, so responses stream and WebSockets open. `signIn`: whether a URL
+ * is the workspace's pretend Google, which leads back to its services. */
+export type AccountBrowserServices = { urlPattern: string; hostname(hostname: string): boolean; workspace: BrowserWorkspaceServiceHostname; admit(hostname: string, window?: string): Promise<void>; signIn?(url: string): boolean };
 /** How long a reload's announcement waits for its document request after Chrome answers `Page.reload`. */
 const RELOAD_ANNOUNCED_MS = 10_000;
 /** Sends a navigation of a tab announced to its service policy, so its own document request is the explicit one:
@@ -60,9 +62,10 @@ export class AccountBrowserRuntime {
   private outputs = new BrowserOutputStore();
   private cloud = new Map<string, Promise<BrowserChannel>>();
   /** `cloud` opens this workspace's view of its cloud browser (a client of the browser session object);
+   * `window`: the browser context of a test person's window there (`browser-windows.ts`);
    * `drive`: the workspace's drive, where debug files go (`browser-powers.ts`); `downloads`: what a single step's result
    * lists of the downloads single steps started on its browser (`StepDownloads.report`). */
-  constructor(private readonly options: { storage: { get(key: string): Promise<unknown>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean> }; cloud?: (signal: AbortSignal) => Promise<BrowserChannel>; relay?: AccountBrowserTransport; services?: AccountBrowserServices; drive?: (workspace: { projectId: string; workspaceId: string }) => Pick<WorkspaceDrive, 'write' | 'address'>; downloads?: (scope: RuntimeAccountBrowserAuthorizationBody['scope']) => Promise<ListedDownload[]> }) {}
+  constructor(private readonly options: { storage: { get(key: string): Promise<unknown>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean> }; cloud?: (signal: AbortSignal) => Promise<BrowserChannel>; window?: (person: string) => Promise<string>; relay?: AccountBrowserTransport; services?: AccountBrowserServices; drive?: (workspace: { projectId: string; workspaceId: string }) => Pick<WorkspaceDrive, 'write' | 'address'>; downloads?: (scope: RuntimeAccountBrowserAuthorizationBody['scope']) => Promise<ListedDownload[]> }) {}
   async execute(authorization: RuntimeAccountBrowserAuthorization, signal: AbortSignal): Promise<RuntimeToolResult> {
     const { body } = authorization;
     // Stop never waits behind the step it stops, nor Close tab and Focus in Chrome behind the workspace's step.
@@ -190,7 +193,10 @@ export class AccountBrowserRuntime {
         if (!this.options.relay) throw new Error('Account browser relay unavailable');
         return json(await this.options.relay.tabs(authorization, signal));
       }
-      return json(await Promise.all([...this.tabs.values()].filter(tab => tab.grant.groupId === grant.groupId && !tab.stale).map(async tab => z.object({ targetInfo: z.unknown() }).parse(await tab.channel.send('Target.getTargetInfo', { targetId: tab.targetId })).targetInfo)));
+      return json(await Promise.all([...this.tabs.values()].filter(tab => tab.grant.groupId === grant.groupId && !tab.stale).map(async tab => {
+        const { targetInfo } = z.object({ targetInfo: z.looseObject({}) }).parse(await tab.channel.send('Target.getTargetInfo', { targetId: tab.targetId }));
+        return tab.person === undefined ? targetInfo : { ...targetInfo, as: tab.person };
+      })));
     }
     // Scripts never reach the tool runtime: the workspace's browser session object runs them, on either browser.
     if (args.action === 'run') throw new Error('Browser scripts run in the workspace’s browser session');
@@ -202,17 +208,19 @@ export class AccountBrowserRuntime {
     if (tab) tab.grant = grant;
     if (args.action === 'open' || !tab && grant.source === 'relay') {
       if (this.tabs.size >= 200) throw new Error('Browser tab capacity reached');
-      let channel: BrowserChannel, targetId: string;
+      const as = args.action === 'open' ? args.as : undefined;
+      let channel: BrowserChannel, targetId: string, window: string | undefined;
       if (grant.source === 'relay') {
         if (!this.options.relay) throw new Error('Account browser relay unavailable');
         ({ channel, targetId } = await this.options.relay.open(authorization, signal));
       } else {
         if (args.action !== 'open') throw new Error('Browser target unavailable');
         channel = await this.cloudChannel(grant, signal);
-        targetId = z.object({ targetId: z.string() }).parse(await channel.send('Target.createTarget', { url: 'about:blank', background: true })).targetId;
+        if (as !== undefined) window = await this.options.window?.(as);
+        targetId = z.object({ targetId: z.string() }).parse(await channel.send('Target.createTarget', { url: 'about:blank', background: true, ...(window === undefined ? {} : { browserContextId: window }) })).targetId;
       }
       const { sessionId } = z.object({ sessionId: z.string() }).parse(await channel.send('Target.attachToTarget', { targetId, flatten: true }));
-      const opened: Tab = { grant, channel, targetId, sessionId, refs: new Map(), document: 0, stale: false, unsubscribe: () => {} };
+      const opened: Tab = { grant, channel, targetId, sessionId, refs: new Map(), document: 0, stale: false, unsubscribe: () => {}, ...(as === undefined ? {} : { person: as, window }) };
       opened.unsubscribe = channel.subscribe(event => {
         if (event.method === 'disconnected') opened.stale = true;
         if (event.sessionId !== opened.sessionId) return;
@@ -272,7 +280,7 @@ export class AccountBrowserRuntime {
   private async interceptServices(tab: Tab) {
     const services = this.options.services;
     if (!services) return;
-    const policy = new BrowserServicePolicy(hostname => services.workspace(hostname, tab.grant));
+    const policy = new BrowserServicePolicy(hostname => services.workspace(hostname, tab.grant), services.signIn);
     tab.servicePolicy = policy;
     tab.unsubscribeServices = tab.channel.subscribe(event => {
       policy.observe(event, tab.sessionId);
@@ -284,7 +292,7 @@ export class AccountBrowserRuntime {
         const { hostname } = new URL(request.url);
         if (services.hostname(hostname)) {
           if (!await policy.allows(paused.data)) { await tab.channel.send('Fetch.failRequest', { requestId, errorReason: 'AccessDenied' }, tab.sessionId); return; }
-          await services.admit(hostname);
+          await services.admit(hostname, tab.window);
         }
         await tab.channel.send('Fetch.continueRequest', { requestId }, tab.sessionId);
       })().catch(async () => { tab.stale = true; try { await tab.channel.send('Fetch.failRequest', { requestId, errorReason: 'AccessDenied' }, tab.sessionId); } catch {} });

@@ -398,6 +398,7 @@ function TabTiles({ groupId, tabs, watchLabel, browser, acting, request, pending
           <span className="truncate font-mono text-[11px] text-muted-foreground" title={tab.url}>{tab.url.replace(/^https?:\/\//u, '')}</span>
         </div>
         <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5">
+          {tab.person ? <Badge size="compact" color="violet">{tab.person}, test person</Badge> : null}
           {tab.addedBy ? <Badge size="compact" color="gray">{TAB_ORIGIN[tab.addedBy]}</Badge> : null}
           {tab.usable ? null : <Badge size="compact" color="amber">Not on an approved site</Badge>}
           <span className="flex-1" />

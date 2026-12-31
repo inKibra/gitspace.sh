@@ -116,7 +116,9 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
   const sessions: Array<{ name: string; authorization: RuntimeAccountBrowserAuthorization }> = [];
   /** The cloud tabs you hold in the fixture's browser session, and the devices its take overs named. */
   const cloudHeld = new Map<string, { targetId: string; holder: 'you'; since: string; by: 'gitspace'; device: string | null }>();
-  const cloudTab = { targetId: 'cloud-tab', url: 'https://example.com/', title: 'Example' };
+  const cloudTab: { targetId: string; url: string; title: string; person?: string } = { targetId: 'cloud-tab', url: 'https://example.com/', title: 'Example' };
+  /** The project's test people. */
+  const people: { id: string; name: string; role: string }[] = [];
   const BROWSER_SESSION = { getByName: (name: string) => ({ async overview() { return { tabs: [cloudTab], running: 1, held: [...cloudHeld.values()] }; }, async holders() { return [...cloudHeld.values()]; },
     async takeOver(input: { targetId: string; device: string | null }) { const before = [...cloudHeld.values()]; cloudHeld.set(input.targetId, { targetId: input.targetId, holder: 'you', since: cloudHeld.get(input.targetId)?.since ?? new Date().toISOString(), by: 'gitspace', device: input.device }); return { before, after: [...cloudHeld.values()], page: cloudTab }; },
     async resume(input: { targetId: string }) { const before = [...cloudHeld.values()]; cloudHeld.delete(input.targetId); return { before, after: [...cloudHeld.values()], page: cloudTab }; },
@@ -149,14 +151,14 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
     const selected = candidates.find(item => machineId === null || item.machineId === machineId);
     if (!selected) throw new Error('No selected browser cache is ready');
     return selected;
-  }, siteApprovers: async () => state.leads, sitesInChrome: async (owner, sites) => owner === null ? [...sites] : commonBrowserSites(sites, state.ownSites), approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), source: state.source }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services,
+  }, siteApprovers: async () => state.leads, sitesInChrome: async (owner, sites) => owner === null ? [...sites] : commonBrowserSites(sites, state.ownSites), approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), source: state.source }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services, testPeople: async () => people,
   async fromMachine(move) { moved.push(move); await drive.write(move.path, move.mediaType, machineFiles.get(move.machinePath) ?? new Uint8Array()); },
   skillCommit: async file => skills.get(file) ?? null,
   async secret(): Promise<never> { throw new Error('This fixture keeps no secrets'); },
   comments: { personName: async principalId => names[principalId] ?? '', announce: written => announceComment({ live: () => {}, event: event => runtime.browserEvent(event), relay: async thread => { relayed.push(thread); } }, written) },
   use: async () => OWNER_USE });
   const input = { tool: 'browser', args: RuntimeBrowserArgumentsSchema.parse({ action: 'open', source: 'relay', url: 'https://example.com/' }), conversationId: String(root.id), taskId: 'task', requestId: 'request', attemptId: 'attempt', replay: 'unsafe' as const };
-  return { authority, input, state, dispatches, sessions, attachments, machines, machineAnswers, attachment, pairing, knownPairings, forgottenPairings, offlinePairings, storage, drive, files, machineFiles, moved, shares, shareCalls, controlCalls, closedCloudTabs, cloudHeld, browserEvents, relayed, runtime, services, skills };
+  return { authority, input, state, dispatches, sessions, attachments, machines, machineAnswers, attachment, pairing, knownPairings, forgottenPairings, offlinePairings, storage, drive, files, machineFiles, moved, shares, shareCalls, controlCalls, closedCloudTabs, cloudHeld, cloudTab, people, browserEvents, relayed, runtime, services, skills };
 }
 test('project-approved Chrome creates its workspace group without a second human approval', async () => {
   const f = await fixture(); const card = await f.authority.prepare(f.input);
@@ -326,6 +328,21 @@ test('a headless single step goes to the cloud browser even with a ready headles
   await f.authority.execute(f.input);
   expect(f.sessions.map(session => session.authorization.body.scope.placement.kind)).toEqual(['cloud']);
   expect(f.dispatches.some(dispatch => 'machineId' in dispatch)).toBe(false);
+});
+test('a test person is named by id or name, only in the cloud browser, and the Browser tab says whose window a tab is in', async () => {
+  const f = await fixture();
+  const step = (args: Record<string, unknown>, attemptId: string) => ({ ...f.input, args: RuntimeBrowserArgumentsSchema.parse({ action: 'open', ...args }), requestId: attemptId, attemptId });
+  await expect(f.authority.prepare(step({ as: 'maya' }, 'nobody'))).rejects.toThrow('a Lead adds them in Project settings › Sites & test people');
+  f.people.push({ id: 'maya', name: 'Maya', role: 'Admin' }, { id: 'zoe-lane', name: 'Zoë Lane', role: '' });
+  await expect(f.authority.prepare(step({ as: 'theo' }, 'unknown'))).rejects.toThrow('It has maya (Maya), zoe-lane (Zoë Lane).');
+  await expect(f.authority.prepare(step({ as: 'maya', source: 'relay' }, 'chrome'))).rejects.toThrow('in the cloud browser only');
+  await expect(f.authority.prepare(step({ as: 'maya', on: 'machine' }, 'machine'))).rejects.toThrow('in the cloud browser only');
+  const opened = step({ as: 'Zoë Lane' }, 'opened');
+  await f.authority.prepare(opened);
+  await f.authority.execute(opened);
+  expect(f.sessions[0]?.authorization.body.command).toMatchObject({ args: { action: 'open', as: 'zoe-lane' } });
+  f.cloudTab.person = 'zoe-lane';
+  expect(RuntimeBrowserOverviewSchema.parse(await f.authority.manage(f.input.conversationId, undefined, { action: 'overview' })).cloud.tabs).toMatchObject([{ person: 'Zoë Lane' }]);
 });
 test('a cloud step to localhost is answered with the service URL on that port, or how to reach a port without one, before any browser', async () => {
   const f = await fixture();

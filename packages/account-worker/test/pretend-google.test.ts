@@ -76,6 +76,13 @@ describe('the pretend Google of a workspace', () => {
     const page = await (await begin(given, service(oven), { person: 'maya' })).text();
     expect(page).toContain('Continue as Maya');
     expect(page).toContain(name);
+    // Her window of the cloud browser says who she is, unless somebody else was asked for there.
+    const inHerWindow = (address: string) => SELF.fetch(address, { headers: { cookie: 'gitspace-pretend-person=maya' } }).then((response) => response.text());
+    const address = `${given.GOOGLE_ISSUER}/o/oauth2/v2/auth?${new URLSearchParams({ client_id: given.GOOGLE_CLIENT_ID ?? '', redirect_uri: service(oven), response_type: 'code' })}`;
+    const hers = await inHerWindow(address);
+    expect(hers).toContain('Continue as Maya');
+    const others = /<a href="([^"]+)">Somebody else<\/a>/u.exec(hers)?.[1]?.replaceAll('&amp;', '&') ?? '';
+    expect(await inHerWindow(others)).toContain('Choose a test person');
     const fields = [...page.matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)">/gu)].map(([, field = '', value = '']): [string, string] => [field, value.replaceAll('&amp;', '&')]);
     const post = (path: string, body: URLSearchParams) => SELF.fetch(`${given.GOOGLE_ISSUER}${path}`, { method: 'POST', body, redirect: 'manual' });
     const chosen = await post('/o/oauth2/v2/auth/callback', new URLSearchParams(fields));

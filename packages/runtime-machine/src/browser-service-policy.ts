@@ -7,7 +7,7 @@ const NetworkRequest = z.object({ requestId: z.string(), frameId: z.string().opt
 export const BrowserServicePaused = z.object({ requestId: z.string(), networkId: z.string().optional(), frameId: z.string().optional(), resourceType: z.string().optional(), redirectedRequestId: z.string().optional(), request: z.object({ url: z.string(), method: z.string(), headers: z.record(z.string(), z.string()), postData: z.string().optional() }) });
 export type BrowserServiceScope = { projectId: string; workspaceId: string };
 export type BrowserWorkspaceServiceHostname = (hostname: string, scope: BrowserServiceScope) => boolean | Promise<boolean>;
-type ServiceRequest = { url: string; frameId: string | undefined; sourceFrameId: string | undefined; type: string; document: string | undefined; documentURL: string; explicit: boolean; unattributedNavigation: boolean; redirected: boolean; continued: boolean; allowed: boolean; isPreflight: boolean; preflight: ServiceRequest | undefined };
+type ServiceRequest = { url: string; frameId: string | undefined; sourceFrameId: string | undefined; type: string; document: string | undefined; documentURL: string; explicit: boolean; unattributedNavigation: boolean; redirected: boolean; signedIn: boolean; continued: boolean; allowed: boolean; isPreflight: boolean; preflight: ServiceRequest | undefined };
 function networkURL(value: string) {
   const url = URL.parse(value);
   if (!url) return undefined;
@@ -20,7 +20,9 @@ export class BrowserServicePolicy {
   private frames = new Map<string, z.infer<typeof Frame>>();
   private requests = new Map<string, ServiceRequest>();
   private navigation: { url: string; frameId: string; observed(): void } | undefined;
-  constructor(private readonly workspaceHostname: (hostname: string) => boolean | Promise<boolean>) {}
+  /** `signIn`: whether a URL is one of GitSpace's own sign-in page for this workspace's app (the pretend Google), the one
+   * page elsewhere that may lead to its services. */
+  constructor(private readonly workspaceHostname: (hostname: string) => boolean | Promise<boolean>, private readonly signIn: (url: string) => boolean = () => false) {}
   initialize(raw: unknown) {
     const tree = z.object({ frameTree: FrameTree }).parse(raw).frameTree;
     const visit = (node: z.infer<typeof FrameTree>): void => { this.frames.set(node.frame.id, node.frame); node.childFrames?.forEach(visit); };
@@ -75,7 +77,9 @@ export class BrowserServicePolicy {
         : frame && !frame.parentId && rootInitiator ? frame
         : request.initiator.type === 'parser' && request.initiator.url === parent?.url ? parent : undefined;
       const preflight = request.initiator.type === 'preflight' && request.initiator.requestId ? this.requests.get(request.initiator.requestId) : undefined;
-      this.requests.set(request.requestId, { url: request.request.url, frameId: request.frameId, sourceFrameId: source?.id, type: request.type, document: source?.url, documentURL: request.documentURL, explicit, unattributedNavigation: request.type === 'Document' && request.initiator.type === 'other', redirected, continued: redirected && previous?.allowed === true && previous.frameId === request.frameId && previous.type === request.type, allowed: false, isPreflight: request.initiator.type === 'preflight', preflight });
+      // Whoever chose on the sign-in page goes back to the app by its redirect.
+      const signedIn = redirected && previous?.type === 'Document' && request.type === 'Document' && previous.frameId === request.frameId && previous.document !== undefined && this.signIn(previous.document) && this.signIn(previous.url);
+      this.requests.set(request.requestId, { url: request.request.url, frameId: request.frameId, sourceFrameId: source?.id, type: request.type, document: source?.url, documentURL: request.documentURL, explicit, unattributedNavigation: request.type === 'Document' && request.initiator.type === 'other', redirected, signedIn, continued: signedIn || redirected && previous?.allowed === true && previous.frameId === request.frameId && previous.type === request.type, allowed: false, isPreflight: request.initiator.type === 'preflight', preflight });
     } else if (event.data.method === 'Network.loadingFinished' || event.data.method === 'Network.loadingFailed') {
       const ended = z.object({ requestId: z.string() }).safeParse(event.data.params);
       if (ended.success) this.requests.delete(ended.data.requestId);
@@ -99,7 +103,9 @@ export class BrowserServicePolicy {
     // The target root is not necessarily the source of a link/form: a child
     // can navigate _top. Fetch may omit Sec-Fetch-Site, so browser-owned source
     // headers must corroborate the committed document, never grant authority.
-    if (request.type === 'Document' && !request.explicit) {
+    // The sign-in page has no frames, sends no Referer and is another site.
+    const fromSignIn = request.signedIn || request.document !== undefined && this.signIn(request.document);
+    if (request.type === 'Document' && !request.explicit && !fromSignIn) {
       const documentOrigin = request.document ? URL.parse(request.document)?.origin : undefined;
       let sourceObserved = false;
       for (const name in paused.request.headers) {
@@ -127,7 +133,10 @@ export class BrowserServicePolicy {
   }
   private async hasDocumentAuthority(request: ServiceRequest) {
     const current = request.sourceFrameId ? this.frames.get(request.sourceFrameId) : undefined;
-    if (!current || current.url !== request.document || !await this.isWorkspaceURL(request.document)) return false;
+    if (!current || current.url !== request.document) return false;
+    // The sign-in page may lead to the app, and reads nothing from it.
+    if (request.type === 'Document' && this.signIn(request.document)) return true;
+    if (!await this.isWorkspaceURL(request.document)) return false;
     // For subresources CDP's documentURL must name the committed source, not
     // merely some other workspace service URL supplied by another document.
     return request.type === 'Document' || networkURL(request.documentURL) === networkURL(current.url);

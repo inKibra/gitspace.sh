@@ -16,8 +16,12 @@ export interface CdpShimOptions {
   /** The agent's single steps with a site's cookies (`browser-powers.ts`): `Network.getCookies`, `setCookie` and
    * `deleteCookies` by the site's URL on a tab's session, never the workspace's service session cookie. */
   siteCookies?: boolean;
-  /** Runs before a client's navigation (`Page.navigate`, `Target.createTarget`) reaches the browser. */
-  navigating?: (url: string) => Promise<void>;
+  /** Runs before a client's navigation (`Page.navigate`, `Target.createTarget`) reaches the browser. `context`: the browser
+   * context it goes to, where that is known. */
+  navigating?: (url: string, context: string | undefined) => Promise<void>;
+  /** The part of the browser this client works in (`browser-windows.ts`): it opens pages in browser context `id` (without
+   * one the browser's own), and sees only those that `shows`, and those in contexts it makes itself. */
+  window?: { id: string | undefined; shows(context: string | undefined): boolean };
   /** Carries a client's navigation of a page to the browser: `send` sends it. `targetId` is the page the command's
    * session works on; a `Page.navigate` has its `url` and `frameId`, a `Page.reload` neither. */
   navigation?: (navigation: { targetId: string; url: string | undefined; frameId: string | undefined }, send: () => Promise<unknown>) => Promise<unknown>;
@@ -56,11 +60,17 @@ export class CdpBrowserShim {
    * announces existing pages in this order, so a script's newest page (Playwright's last) is the one made last, not
    * the browser's own listing order (Chrome lists the newest first). */
   private readonly created: string[] = [];
+  /** The browser context each page is in, by target. */
+  private readonly windows = new Map<string, string>();
   private constructor(private readonly upstream: BrowserChannel, private readonly options: CdpShimOptions) {
     upstream.subscribe(({ method, params }) => {
-      const info = params?.targetInfo;
-      if (method === 'Target.targetCreated' && isPage(info)) this.created.push(info.targetId);
-      if (method === 'Target.targetDestroyed' && typeof params?.targetId === 'string') { const index = this.created.indexOf(params.targetId); if (index >= 0) this.created.splice(index, 1); }
+      const info = params?.targetInfo, context = contextOf(info);
+      if (method === 'Target.targetCreated' && isPage(info)) { this.created.push(info.targetId); if (context !== undefined) this.windows.set(info.targetId, context); }
+      if (method === 'Target.targetDestroyed' && typeof params?.targetId === 'string') {
+        const index = this.created.indexOf(params.targetId);
+        if (index >= 0) this.created.splice(index, 1);
+        this.windows.delete(params.targetId);
+      }
     });
   }
 
@@ -71,7 +81,7 @@ export class CdpBrowserShim {
 
   /** A client that receives its events through `emit`; `options` override the shim's (another cursor label). */
   client(emit: (event: CdpEvent) => void, options: CdpShimOptions = {}): CdpShimClient {
-    return new CdpShimClient(this.upstream, emit, { ...this.options, ...options }, this.created);
+    return new CdpShimClient(this.upstream, emit, { ...this.options, ...options }, this.created, this.windows);
   }
 }
 
@@ -94,7 +104,7 @@ export class CdpShimClient {
   private readonly pages = new Map<string, string>();
   private readonly unsubscribe: () => void;
 
-  constructor(private readonly upstream: BrowserChannel, private readonly emit: (event: CdpEvent) => void, private readonly options: CdpShimOptions, private readonly created: readonly string[] = []) {
+  constructor(private readonly upstream: BrowserChannel, private readonly emit: (event: CdpEvent) => void, private readonly options: CdpShimOptions, private readonly created: readonly string[] = [], private readonly windows: ReadonlyMap<string, string> = new Map()) {
     this.unsubscribe = upstream.subscribe(event => { void this.route(event).catch(() => {}); });
   }
 
@@ -120,12 +130,19 @@ export class CdpShimClient {
       return;
     }
     if (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged' || method === 'Target.targetDestroyed') {
-      if (this.discover) this.emit({ method, params });
       const info = params.targetInfo;
+      if (method !== 'Target.targetDestroyed' && !this.shows(info)) return;
+      if (this.discover) this.emit({ method, params });
       if (method === 'Target.targetCreated' && this.autoAttach && isPage(info)) await this.attachOnce(info);
       return;
     }
     this.emit({ method, params });
+  }
+
+  /** Whether a page is one this client sees: any, but for a client of one window (`window`). */
+  private shows(info: unknown): boolean {
+    const context = contextOf(info);
+    return this.options.window === undefined || context !== undefined && this.contexts.has(context) || this.options.window.shows(context);
   }
 
   private attachOnce(info: Params & { targetId: string }): Promise<string> {
@@ -167,7 +184,7 @@ export class CdpShimClient {
   private async target(targetId: unknown): Promise<Params & { targetId: string }> {
     if (typeof targetId !== 'string') throw new Error('Target.attachToTarget needs a targetId');
     const info = targetsOf(await this.upstream.send('Target.getTargets', {})).find(target => target.targetId === targetId);
-    if (!info) throw new Error(`No target ${targetId}`);
+    if (!info || !this.shows(info)) throw new Error(`No target ${targetId}`);
     return info;
   }
 
@@ -198,7 +215,10 @@ export class CdpShimClient {
     const refused = siteCookie ? undefined : REFUSED_COMMANDS[method];
     const refusal = refused ? `${method} ${refused} and is not allowed` : this.options.policy?.(method, params, session) ?? null;
     if (refusal) throw new Error(refusal);
-    if ((method === 'Page.navigate' || method === 'Target.createTarget') && typeof params.url === 'string') await this.options.navigating?.(params.url);
+    if ((method === 'Page.navigate' || method === 'Target.createTarget') && typeof params.url === 'string') {
+      const context = page === undefined ? contextOf(params) ?? this.options.window?.id : this.windows.get(page);
+      await this.options.navigating?.(params.url, context);
+    }
     if (session) {
       if (!this.sessions.has(session)) throw new Error(`Session ${session} does not belong to this client`);
       const forward = () => this.upstream.send(method, params, session);
@@ -211,10 +231,11 @@ export class CdpShimClient {
       return result;
     }
     switch (method) {
+      case 'Target.getTargets': return { targetInfos: targetsOf(await this.upstream.send(method, params)).filter(info => this.shows(info)) };
       case 'Target.setDiscoverTargets': {
         this.discover = params.discover === true;
         // Chrome reports every existing target when discovery starts.
-        if (this.discover) for (const targetInfo of targetsOf(await this.upstream.send('Target.getTargets', {}))) this.emit({ method: 'Target.targetCreated', params: { targetInfo } });
+        if (this.discover) for (const targetInfo of targetsOf(await this.upstream.send('Target.getTargets', {}))) if (this.shows(targetInfo)) this.emit({ method: 'Target.targetCreated', params: { targetInfo } });
         return {};
       }
       case 'Target.setAutoAttach': {
@@ -222,7 +243,7 @@ export class CdpShimClient {
         // Attached by this client, not by anyone: other clients' attachments share the connection.
         const attached = new Set(this.sessions.values());
         const order = (info: { targetId: string }) => this.created.indexOf(info.targetId);
-        if (this.autoAttach) for (const info of targetsOf(await this.upstream.send('Target.getTargets', {})).toSorted((a, b) => order(a) - order(b))) if (isPage(info) && !attached.has(info.targetId) && !this.options.hold?.holds(info.targetId)) await this.attachOnce(info);
+        if (this.autoAttach) for (const info of targetsOf(await this.upstream.send('Target.getTargets', {})).toSorted((a, b) => order(a) - order(b))) if (isPage(info) && this.shows(info) && !attached.has(info.targetId) && !this.options.hold?.holds(info.targetId)) await this.attachOnce(info);
         return {};
       }
       case 'Target.attachToTarget': return { sessionId: await this.attachOnce(await this.target(params.targetId)) };
@@ -253,7 +274,9 @@ export class CdpShimClient {
       // under Playwright's focus emulation such a page gets an animation frame about once a second, so each action
       // waited 1–2 s for its element to hold still. On your Chrome the relay opens the tab in the group and ignores this.
       case 'Target.createTarget': {
-        const result = await this.upstream.send(method, { ...params, newWindow: true });
+        // A client of one window opens its pages there, unless it made a context of its own for one.
+        const place = this.options.window?.id === undefined || params.browserContextId !== undefined ? {} : { browserContextId: this.options.window.id };
+        const result = await this.upstream.send(method, { ...params, ...place, newWindow: true });
         const targetId = result && typeof result === 'object' && 'targetId' in result && typeof result.targetId === 'string' ? result.targetId : null;
         const info = targetId && this.autoAttach ? targetsOf(await this.upstream.send('Target.getTargets', {})).find(target => target.targetId === targetId) : undefined;
         if (info) await this.attachOnce(info);
@@ -302,6 +325,7 @@ function targetsOf(result: unknown): (Params & { targetId: string })[] {
   if (!result || typeof result !== 'object' || !('targetInfos' in result) || !Array.isArray(result.targetInfos)) return [];
   return result.targetInfos.filter((info): info is Params & { targetId: string } => !!info && typeof info === 'object' && typeof info.targetId === 'string');
 }
+const contextOf = (info: unknown): string | undefined => info && typeof info === 'object' && 'browserContextId' in info && typeof info.browserContextId === 'string' ? info.browserContextId : undefined;
 
 const CdpRequest = z.object({ id: z.number().int(), method: z.string().min(1).max(256), params: z.record(z.string(), z.unknown()).optional(), sessionId: z.string().max(256).optional() });
 

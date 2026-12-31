@@ -20,6 +20,8 @@ import { CloudDownloads, StepDownloads, type ScriptDownload, type ScriptDownload
 import { ScriptRunFiles, type ScriptUploadFiles } from './browser-script-files.js';
 import { workspaceDrive } from './workspace-drive.js';
 import { BROWSER_WATCH_INTERNAL_PATH, browserViewerActive, CloudWatch } from './browser-watch.js';
+import { PeopleWindows } from './browser-windows.js';
+import { issuerOf } from './pretend-google.js';
 
 /** A cloud browser nobody has used for this long closes; Browser Run would end it after ten idle minutes anyway. */
 const IDLE_CLOSE_MS = 5 * 60_000;
@@ -35,7 +37,7 @@ export type BrowserHoldChange = { before: RuntimeBrowserHolder[]; after: Runtime
 /** A service session lasts 8 hours from each mint (SERVICE_SESSION_MS); a request that finds it older than this mints again. */
 const SERVICE_RENEW_MS = 10 * 60_000;
 const RunResult = z.object({ ok: z.boolean(), value: z.unknown().optional(), view: z.string().optional(), viewError: z.string().optional(), error: z.string().optional(), state: z.unknown(), stateError: z.string().optional(), logs: z.array(z.string()), truncated: z.boolean() });
-const Targets = z.object({ targetInfos: z.array(z.object({ targetId: z.string(), type: z.string(), url: z.string(), title: z.string() })) });
+const Targets = z.object({ targetInfos: z.array(z.object({ targetId: z.string(), type: z.string(), url: z.string(), title: z.string(), browserContextId: z.string().optional() })) });
 const LayoutMetrics = z.object({ cssVisualViewport: z.object({ pageX: z.number(), pageY: z.number(), clientWidth: z.number().positive(), clientHeight: z.number().positive() }) });
 /** Previews are at most this wide, small enough to refresh often. */
 const PREVIEW_WIDTH = 480;
@@ -43,10 +45,10 @@ const PREVIEW_WIDTH = 480;
  * browser. */
 const CLOUD_STEPS = 'cloud';
 
-/** The pages open in a browser, as the Inspector's Browser tab lists them. */
-export async function browserPages(shim: CdpBrowserShim): Promise<{ targetId: string; url: string; title: string }[]> {
+/** The pages open in a browser, as the Inspector's Browser tab lists them, each with the browser context it is in. */
+export async function browserPages(shim: CdpBrowserShim): Promise<{ targetId: string; url: string; title: string; context?: string }[]> {
   const client = shim.client(() => {});
-  try { return Targets.parse(await client.send('Target.getTargets')).targetInfos.filter(target => target.type === 'page').map(({ targetId, url, title }) => ({ targetId, url: url.slice(0, 8192), title: title.slice(0, 500) })); }
+  try { return Targets.parse(await client.send('Target.getTargets')).targetInfos.filter(target => target.type === 'page').map(({ targetId, url, title, browserContextId }) => ({ targetId, url: url.slice(0, 8192), title: title.slice(0, 500), ...(browserContextId === undefined ? {} : { context: browserContextId }) })); }
   finally { await client.close(); }
 }
 
@@ -84,27 +86,28 @@ export class CloudServiceCookies {
   constructor(private readonly env: Pick<Env, 'RELAY' | 'RELAY_NAME' | 'TENANT_ID'>, private readonly upstream: BrowserChannel, private readonly workspace: ServiceWorkspace, private readonly services: () => Promise<WorkspaceServiceUrl[]>) {}
 
   /** Gives the browser its session for `hostname` unless one set in the last 10 minutes holds; requests meanwhile wait
-   * for the same one. Refused for a hostname that is not a live one of this workspace. */
-  admit(hostname: string): Promise<void> {
-    const held = this.admitted.get(hostname);
+   * for the same one. Refused for a hostname that is not a live one of this workspace. `window`: the browser context of a
+   * test person's window, which has cookies of its own. */
+  admit(hostname: string, window?: string): Promise<void> {
+    const key = window === undefined ? hostname : `${window} ${hostname}`, held = this.admitted.get(key);
     if (held && Date.now() - held.at < SERVICE_RENEW_MS) return held.done;
     const done = (async () => {
       const { token, expiresAt } = await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceCloudSession(hostname, this.workspace);
-      await this.upstream.send('Storage.setCookies', { cookies: [{ name: SERVICE_COOKIE, value: token, url: `https://${hostname}/`, path: '/', secure: true, httpOnly: true, sameSite: 'Lax', expires: expiresAt / 1000 }] });
+      await this.upstream.send('Storage.setCookies', { cookies: [{ name: SERVICE_COOKIE, value: token, url: `https://${hostname}/`, path: '/', secure: true, httpOnly: true, sameSite: 'Lax', expires: expiresAt / 1000 }], ...(window === undefined ? {} : { browserContextId: window }) });
     })();
-    this.admitted.set(hostname, { at: Date.now(), done });
-    done.catch(() => { if (this.admitted.get(hostname)?.done === done) this.admitted.delete(hostname); });
+    this.admitted.set(key, { at: Date.now(), done });
+    done.catch(() => { if (this.admitted.get(key)?.done === done) this.admitted.delete(key); });
     return done;
   }
 
   /** A client's navigation to a hosted name gets its session first, so a script's `goto` loads the service too. One
    * that is not this workspace's goes without, and the hosted path refuses it. A navigation to localhost, which the
    * cloud browser cannot reach, is refused with the workspace URL of the service on that port, if any. */
-  async navigating(url: string): Promise<void> {
+  async navigating(url: string, window?: string): Promise<void> {
     const port = localhostPort(url);
     if (port !== null) throw new Error(localhostRefusal(port, await this.services()));
     const hostname = URL.parse(url)?.hostname;
-    if (hostname && isHostedServiceHostname(this.env, hostname)) await this.admit(hostname).catch(() => {});
+    if (hostname && isHostedServiceHostname(this.env, hostname)) await this.admit(hostname, window).catch(() => {});
   }
 }
 
@@ -116,6 +119,8 @@ export class BrowserSessionDO extends BudgetedDurableObject {
   private browser: Promise<CdpBrowserShim> | undefined;
   private upstream: BrowserChannel | undefined;
   private cookies: CloudServiceCookies | undefined;
+  /** The windows of test people in the browser open now. */
+  private windows: PeopleWindows | undefined;
   private runtime: AccountBrowserRuntime | undefined;
   /** The workspace this object serves, from its calls' scope: its browser holds service sessions for its hostnames only. */
   private workspace: ServiceWorkspace | undefined;
@@ -125,6 +130,8 @@ export class BrowserSessionDO extends BudgetedDurableObject {
   private readonly captures = new CloudCaptures();
   /** Each running script's files (its captures, uploads and the downloads while it runs), by run. */
   private readonly runFiles = new Map<string, ScriptRunFiles>();
+  /** The window each running cloud script works in, by run. */
+  private readonly runWindows = new Map<string, NonNullable<CdpShimOptions['window']>>();
   /** Downloads single steps started on the cloud browser (no running script claimed them), until a step lists them. */
   private readonly stepDownloads = new StepDownloads(this.ctx.storage, 'browser.step-download:');
   /** When this object last told the account its cloud browser is open (`tellAccount`); 0 once it said it closed. */
@@ -164,7 +171,9 @@ export class BrowserSessionDO extends BudgetedDurableObject {
       this.cookies = cookies;
       // A dropped connection ends this browser; the next use opens another.
       upstream.subscribe(event => { if (event.method === 'disconnected' && this.browser === opening) this.release('the cloud browser’s connection ended, so the tab is gone; open a new one if you still need it.'); });
-      const shim = await CdpBrowserShim.open(upstream, { navigating: url => cookies.navigating(url) });
+      const windows = new PeopleWindows(upstream, issuerOf(this.env, workspace.workspaceId));
+      this.windows = windows;
+      const shim = await CdpBrowserShim.open(upstream, { navigating: (url, context) => cookies.navigating(url, windows.personIn(context) === undefined ? undefined : context) });
       // Downloads go to the workspace drive; each running cloud script follows those started while it runs, and the
       // workspace's single steps list the others.
       await CloudDownloads.open(shim, workspaceDrive(this.env, workspace), download => {
@@ -193,6 +202,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
     this.browser = undefined;
     this.upstream = undefined;
     this.cookies = undefined;
+    this.windows = undefined;
     this.runtime = undefined;
     for (const run of this.scripts.keys()) this.endRun(run, 'Browser closed');
     if (upstream) void upstream.send('Browser.close').catch(() => {}).finally(() => upstream.close());
@@ -243,8 +253,10 @@ export class BrowserSessionDO extends BudgetedDurableObject {
 
   /** The cloud browser's pages, running scripts and the tabs you hold, for the Inspector's Browser tab. With no browser
    * open there is nothing to show, and none is opened to show it. */
-  async overview(): Promise<{ tabs: { targetId: string; url: string; title: string }[]; running: number; held: RuntimeBrowserHolder[] }> {
-    return { tabs: this.browser ? await browserPages(await this.browser) : [], running: this.scripts.size, held: [...this.held.values()] };
+  async overview(): Promise<{ tabs: { targetId: string; url: string; title: string; person?: string }[]; running: number; held: RuntimeBrowserHolder[] }> {
+    const pages = this.browser ? await browserPages(await this.browser) : [];
+    const tabs = pages.map(({ context, ...tab }) => { const person = this.windows?.personIn(context); return person === undefined ? tab : { ...tab, person }; });
+    return { tabs, running: this.scripts.size, held: [...this.held.values()] };
   }
 
   /** Who holds a cloud tab you took over; undefined while the agent does. */
@@ -360,6 +372,10 @@ export class BrowserSessionDO extends BudgetedDurableObject {
       storage: this.ctx.storage,
       // One channel serves every caller's single steps, so its cursor cannot say which agent acts.
       cloud: async () => shimChannel(await this.shim(), 'Agent', { holds: targetId => this.held.has(targetId), refuse: () => BROWSER_TAB_HELD }),
+      window: async person => {
+        if (!this.windows) throw new Error('Cloud browser closed');
+        return this.windows.of(person);
+      },
       // Debug files of the cloud browser's tabs (`browser-powers.ts`).
       drive: identity => workspaceDrive(this.env, identity),
       downloads: () => this.stepDownloads.report(CLOUD_STEPS),
@@ -367,10 +383,11 @@ export class BrowserSessionDO extends BudgetedDurableObject {
         urlPattern: hostedServiceUrlPattern(this.env),
         hostname: hostname => isHostedServiceHostname(this.env, hostname),
         workspace: (hostname, grant) => isWorkspaceServiceHostname(this.env, workspace, hostname, grant),
-        admit: async hostname => {
+        admit: async (hostname, window) => {
           if (!this.cookies) throw new Error('Cloud browser closed');
-          await this.cookies.admit(hostname);
+          await this.cookies.admit(hostname, window);
         },
+        signIn: url => url.startsWith(`${issuerOf(this.env, workspace.workspaceId)}/`),
       },
     });
     return this.runtime.execute(authorization, AbortSignal.timeout(Math.max(1, Date.parse(authorization.body.expiresAt) - Date.now())));
@@ -387,8 +404,10 @@ export class BrowserSessionDO extends BudgetedDurableObject {
     // Your Chrome: the relay checks the run's authority and admits its connection by this token until the run ends.
     const relayToken = relay ? (await relay.browserRelayScriptBegin(authorization)).token : undefined;
     if (!relay) await this.shim();
-    const stateKey = placement.kind === 'account-relay' ? `browser.run.state:relay:${placement.pairingId}` : 'browser.run.state:cloud';
+    const as = command.args.action === 'run' ? command.args.as : undefined;
+    const stateKey = placement.kind === 'account-relay' ? `browser.run.state:relay:${placement.pairingId}` : as === undefined ? 'browser.run.state:cloud' : `browser.run.state:cloud:${as}`;
     const run = crypto.randomUUID(), groupId = command.grant.body.groupId;
+    if (!relay && this.windows) this.runWindows.set(run, await this.windows.view(as));
     const files = new ScriptRunFiles(workspaceDrive(this.env, scope), relay && relayToken && placement.kind === 'account-relay'
       ? { source: 'relay', groupId, chrome: async () => {
         const chrome = await relay.browserRelayChrome(placement.pairingId);
@@ -428,6 +447,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
         clearTimeout(timer);
         files.end();
         this.runFiles.delete(run);
+        this.runWindows.delete(run);
         this.stopped.delete(run);
         // Cuts the script off your Chrome; a lost end still lapses at the run's deadline.
         if (relay && relayToken) ({ downloads: chromeDownloads, stopped: takenOver, waiting } = await relay.browserRelayScriptEnd(relayToken).catch((error: unknown) => { console.warn(JSON.stringify({ event: 'browser_relay_script_end_failed', error: String(error) })); return { downloads: [], stopped: null, waiting: null }; }));
@@ -488,7 +508,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
     // The script's first command to a tab you hold stops it: that command and every later one is refused.
     const hold = { holds: (targetId: string) => this.held.has(targetId), refuse: () => { this.stopped.add(run); return SCRIPT_TAKEN; } };
     // A script's navigation of a tab a single step opened is announced to that tab's service guard, as the step's is.
-    const { socket, response } = serveCdpSocket(shim, { cursor: { label: decodeURIComponent(label ?? '').slice(0, 64) || 'Agent' }, hold, navigation: (navigated, send) => this.runtime ? this.runtime.announceNavigation(navigated, send) : send(), policy: () => this.stopped.has(run) ? SCRIPT_TAKEN : null }, () => {
+    const { socket, response } = serveCdpSocket(shim, { cursor: { label: decodeURIComponent(label ?? '').slice(0, 64) || 'Agent' }, hold, window: this.runWindows.get(run), navigation: (navigated, send) => this.runtime ? this.runtime.announceNavigation(navigated, send) : send(), policy: () => this.stopped.has(run) ? SCRIPT_TAKEN : null }, () => {
       sockets.delete(socket);
       if (!sockets.size && this.scripts.get(run) === sockets) this.scripts.delete(run);
       void this.used();

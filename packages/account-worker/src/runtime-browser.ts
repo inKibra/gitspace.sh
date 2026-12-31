@@ -27,6 +27,7 @@ import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import type { RuntimeBrowserToolArguments } from '@gitspace/protocol-runtime';
 import { capturesText, readCaptureSummary, replayPreface, replayRun, saveCaptureSkill } from './browser-capture-agent.js';
 import { localhostPort, localhostRefusal, machineBrowserNote, type WorkspaceServiceUrl } from './workspace-service-urls.js';
+import type { StoredTestPeople } from './project-test-people.js';
 import { driveAddress } from './workspace-drive.js';
 import { acrossRelease } from './release-worker.js';
 // Browser powers and Everything (`browser-powers.ts`).
@@ -72,7 +73,7 @@ type BrowserEnvironment = {
   FLEET_CATALOG: { getByName(name: string): { getMachine(id: string): Promise<Pick<FleetMachineDefinition, 'kind' | 'desiredState'> | null> } };
   CELL_OBJECT_KEYS?: Env['CELL_OBJECT_KEYS'];
   /** Each workspace's cloud browser lives in its own object (`BrowserSessionDO`), named by `browserSessionName`. */
-  BROWSER_SESSION?: { getByName(name: string): { execute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult>; overview(): Promise<{ tabs: { targetId: string; url: string; title: string }[]; running: number; held: RuntimeBrowserHolder[] }>; preview(targetId: string): Promise<RuntimeBrowserPreview>; closeTab(targetId: string): Promise<void>; captureStart(input: { projectId: string; workspaceId: string; captureId: string; groupId: string; targetId: string }): Promise<RuntimeBrowserCapture>; captureStop(input: { projectId: string; workspaceId: string; captureId: string }): Promise<RuntimeBrowserCapture>;
+  BROWSER_SESSION?: { getByName(name: string): { execute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult>; overview(): Promise<{ tabs: { targetId: string; url: string; title: string; person?: string }[]; running: number; held: RuntimeBrowserHolder[] }>; preview(targetId: string): Promise<RuntimeBrowserPreview>; closeTab(targetId: string): Promise<void>; captureStart(input: { projectId: string; workspaceId: string; captureId: string; groupId: string; targetId: string }): Promise<RuntimeBrowserCapture>; captureStop(input: { projectId: string; workspaceId: string; captureId: string }): Promise<RuntimeBrowserCapture>;
     holders(): Promise<RuntimeBrowserHolder[]>; takeOver(input: { projectId: string; workspaceId: string; targetId: string; device: string | null }): Promise<BrowserHoldChange>; resume(input: { projectId: string; workspaceId: string; targetId: string }): Promise<BrowserHoldChange>;
     secureFill(input: { projectId: string; workspaceId: string; targetId: string; origin: string; field: RuntimeSecureInputField; value: string }): Promise<RuntimeSecureFillResult> } };
   RELAY?: { getByName(name: string): { browserRelayPlacement(projectId: string, pairingId: string | undefined, use: BrowserUse): Promise<RuntimeAccountBrowserPlacement>; browserRelayProjectSettings(projectId: string, use: BrowserUse): Promise<RuntimeProjectBrowserSettings>; browserRelayExecute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult>; browserRelaySecureFill(authorization: RuntimeAccountBrowserAuthorization, value: string): Promise<RuntimeSecureFillResult> }
@@ -148,6 +149,8 @@ export type RuntimeBrowserAuthorityOptions = {
   siteApprovers(conversationId: string): Promise<string | null>;
   /** The workspace's running http services at their workspace URLs. */
   services(): Promise<WorkspaceServiceUrl[]>;
+  /** The project's test people. */
+  testPeople(): Promise<StoredTestPeople['people']>;
   /** The workspace's drive, where captures are kept. */
   drive(): CaptureDrive;
   /** Moves a file on an attached machine (`machinePath`, inside its /tmp) to the workspace's drive at `path`. */
@@ -243,6 +246,13 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     const conversation = await options.runtime().browserConversation(input.conversationId);
     const args = RuntimeBrowserArgumentsSchema.parse(input.args);
     if (args.source === 'relay' && !conversation.root) throw new Error('Logged-in Chrome relay is main-agent-only. Subagents must use source:"headless".');
+    if ((args.action === 'open' || args.action === 'run') && args.as !== undefined) {
+      if (args.source === 'relay' || args.on) throw new Error('Test people have windows of their own in the cloud browser only: use `as` without source "relay" and without "on".');
+      const people = await options.testPeople(), wanted = args.as.trim().toLowerCase();
+      const person = people.find(({ id, name }) => id === wanted || name.toLowerCase() === wanted);
+      if (!person) throw new Error(people.length ? `This project has no test person “${args.as}”. It has ${people.map(({ id, name }) => `${id} (${name})`).join(', ')}.` : 'This project has no test people yet: a Lead adds them in Project settings › Sites & test people.');
+      args.as = person.id;
+    }
     // Browser powers: on your Chrome, what the project's approval of it gives agents and Everything while it lasts.
     // An extension that cannot enforce them gets neither in its grant.
     let chrome: ChromePowers | undefined;
@@ -540,7 +550,9 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       }
     }
     const runs = (await recentBrowserRuns(storage)).map(({ where, ...run }) => ({ ...run, where: where.kind === 'chrome' ? { kind: where.kind, name: settings?.browsers.find(browser => browser.pairingId === where.pairingId)?.name ?? null } : where }));
-    return RuntimeBrowserOverviewSchema.parse({ sites: { origins: approved.sites.toSorted((a, b) => a.pattern < b.pattern ? -1 : a.pattern > b.pattern ? 1 : 0), source: approved.source }, cloud: { groupId: cloudGroup, running: cloud.running, tabs: cloud.tabs.map(tab => ({ ...tab, addedBy: null, usable: true, holder: cloud.held.some(item => item.targetId === tab.targetId) ? 'you' : 'agent' })), held: cloud.held }, machines, chromes, runs });
+    const people = cloud.tabs.some(tab => tab.person !== undefined) ? await options.testPeople() : [];
+    const cloudTabs = cloud.tabs.map(({ person, ...tab }) => ({ ...tab, addedBy: null, usable: true, holder: cloud.held.some(item => item.targetId === tab.targetId) ? 'you' : 'agent', ...(person === undefined ? {} : { person: people.find(({ id }) => id === person)?.name ?? person }) }));
+    return RuntimeBrowserOverviewSchema.parse({ sites: { origins: approved.sites.toSorted((a, b) => a.pattern < b.pattern ? -1 : a.pattern > b.pattern ? 1 : 0), source: approved.source }, cloud: { groupId: cloudGroup, running: cloud.running, tabs: cloudTabs, held: cloud.held }, machines, chromes, runs });
   }
   /** One tab's preview on a machine's headless browser, captured there. A machine that is gone or cannot answer gets
    * no image and the reason, so the tile says why. */

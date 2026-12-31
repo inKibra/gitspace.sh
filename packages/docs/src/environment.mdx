@@ -104,6 +104,8 @@ Test people are made-up users of the app you build, such as Maya, an admin, and 
 
 **Sign in with Google** in your app then opens a page, marked as a pretend one, to choose a test person on. The app gets their name, email address and role (as `groups`). It answers only the addresses of the workspace's own services, `localhost`, and sites you marked as **Our app**, such as a staging server.
 
+**In the cloud browser** each test person has a window of their own, with their own logins, so agents can use your app as Maya and as Theo at the same time. Ask for it by name: "order as Theo, then check as Maya that it arrived". In a person's window the pretend Google only asks to continue as them. The Browser tab shows whose window a tab is in. The windows close with the cloud browser, after 5 minutes without use, and the next one signs in again.
+
 **Mail.** A test person's address is the workspace's own with their name after a `+`, as in `order-page-1a2b.riverbend+maya@gssh.dev`, so invitations and sign-in links arrive in the workspace's mailbox, where agents read them for one person. Mail is taken only from senders in Contacts: add your app's sender under **Project settings › Contacts**.
 
 Switch **Pretend Google** off to let your app in workspaces use the Google it is set up with.

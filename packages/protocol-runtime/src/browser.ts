@@ -13,8 +13,9 @@ const selection = { source, on: RuntimeDispatchSelectionSchema.shape.on.describe
 const tab = { ...selection, targetId: id.describe('The tab, as tabs lists it.') };
 const capture = z.string().uuid().describe('The capture\'s id, as capture://<id> names it.');
 const scriptSites = z.array(BrowserOriginPatternSchema).max(32).optional().describe('On the user\'s Chrome: the granted sites (exact patterns) the script may use; every granted site that allows scripts when omitted.');
+const as = id.optional().describe('Cloud browser only: a test person of the project\'s app (your context lists them), whose own window it is. Their logins there are apart from everyone else\'s and last while the browser is open; the app\'s Google sign-in then offers them. A script sees the tabs of that window alone, one without `as` none of theirs.');
 export const RuntimeBrowserArgumentsSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('open').describe('Open a tab in the workspace\'s group.'), ...selection, targetId: id.optional().describe('Tab to open the page in; a new tab when omitted.'), url: z.string().max(8192).optional().describe('Page to open; an empty tab when omitted.') }),
+  z.strictObject({ action: z.literal('open').describe('Open a tab in the workspace\'s group.'), ...selection, as, targetId: id.optional().describe('Tab to open the page in; a new tab when omitted.'), url: z.string().max(8192).optional().describe('Page to open; an empty tab when omitted.') }),
   z.strictObject({ action: z.literal('tabs').describe('List the tabs of the workspace\'s group.'), ...selection }),
   z.strictObject({ action: z.literal('navigate').describe('Go to a page in a tab.'), ...tab, url: z.string().max(8192).describe('Page to go to.') }),
   z.strictObject({ action: z.literal('observe').describe('The page as an indented outline, with [ref=…] on what can be acted on.'), ...tab, screenshot: z.boolean().default(false).describe('Add a screenshot.'), offset: z.number().int().nonnegative().default(0).describe('Outline lines to skip.'), limit: z.number().int().min(1).max(1000).default(400).describe('Most outline lines, 1 to 1000 (default 400).') }),
@@ -25,7 +26,7 @@ export const RuntimeBrowserArgumentsSchema = z.discriminatedUnion('action', [
   /** A Playwright script, the body of an async function of `{ page, context, browser, state, view, act, capture, upload }` (docs/APERTURE-DESIGN.md §6.1).
    * On your Chrome `sites` names the granted sites (exact patterns) the script may use; omitted, every granted site
    * that allows scripts. The cloud browser ignores it. */
-  z.strictObject({ action: z.literal('run').describe('Run a Playwright script.'), ...selection, script: z.string().min(1).max(65_536).describe('The body of an async function of { page, context, browser, state, view, act, capture, upload }; it stops after 120 s.'), sites: scriptSites }),
+  z.strictObject({ action: z.literal('run').describe('Run a Playwright script.'), ...selection, as, script: z.string().min(1).max(65_536).describe('The body of an async function of { page, context, browser, state, view, act, capture, upload }; it stops after 120 s.'), sites: scriptSites }),
   // Browser powers (`browser-powers.ts`): on your Chrome each needs its power in the grant, or Everything; the cloud
   // browser needs no approval. Neither runs on a machine's headless browser.
   /** `debug`: a CPU profile, a performance trace or a heap snapshot of the tab, saved to the drive with a summary. */
@@ -336,8 +337,9 @@ export const RuntimeBrowsersDocumentSchema = z.strictObject({
 export type RuntimeBrowsersDocument = z.infer<typeof RuntimeBrowsersDocumentSchema>;
 export type RuntimeBrowsersDocumentGroup = RuntimeBrowsersDocument['chrome'][number];
 /** A tab as the Inspector's Browser tab shows it. `addedBy` is null on the cloud browser, where only agents open tabs.
- * `holder`: `you` while you hold it (its group's `held` says since when and from where), else `agent`. */
-export const RuntimeBrowserTabViewSchema = z.strictObject({ targetId: id, url: z.string().max(8192), title: z.string().max(500), addedBy: RuntimeBrowserTabOriginSchema.nullable(), usable: z.boolean(), holder: RuntimeBrowserHolderSchema.shape.holder.default('agent') });
+ * `holder`: `you` while you hold it (its group's `held` says since when and from where), else `agent`. `person`: the test
+ * person, by name, whose window of the cloud browser it is in. */
+export const RuntimeBrowserTabViewSchema = z.strictObject({ targetId: id, url: z.string().max(8192), title: z.string().max(500), addedBy: RuntimeBrowserTabOriginSchema.nullable(), usable: z.boolean(), holder: RuntimeBrowserHolderSchema.shape.holder.default('agent'), person: z.string().max(256).optional() });
 /** One browser call of the workspace in its recent runs: when it began, where it ran (a Chrome by name, null when
  * it was refused before one was chosen; the cloud browser; or a machine's headless browser), the call, a short summary
  * of what it did (an action, an element's name, a host and path: never what was typed, a value, a query or a script's

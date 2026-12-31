@@ -69,6 +69,8 @@ function beginning(request: PretendRequest, url: URL): { status: number; body: s
   if (asked('state')) refuse.searchParams.set('state', asked('state'));
   const others = new URL(issuer + AUTHORIZE);
   for (const [name, value] of url.searchParams) if (name !== 'person' && name !== 'login_hint') others.searchParams.append(name, value);
+  // Empty: whoever's window this is, everybody is to choose from.
+  others.searchParams.set('person', '');
   const wanted = asked('person') || asked('login_hint');
   return {
     status: 200,

@@ -48,6 +48,7 @@ import { browserShareAccount } from './browser-share.js';
 import { notifyBrowsers } from './live-notices.js';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { servicesBlock } from './workspace-service-urls.js';
+import { testPeopleBlock } from './pretend-google.js';
 import { createCloudCodemode } from './runtime-codemode.js';
 import type { RuntimeModelHelper, RuntimeWebSearchInput, RuntimeWebSearchResult } from './runtime-inference.js';
 import type { ProfileDecision } from '@gitspace/runtime-core/inference';
@@ -307,6 +308,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     storage: ctx.storage, env, identity, runtime: options.runtime,
     selectExecution: async (args, candidates) => readyMachine(args, null, candidates),
     services: () => authority().workspaceServices(identity.workspaceId),
+    testPeople: async () => (await acrossRelease(() => authority().testPeople())).people,
     approvedSites: () => options.environment.refreshBrowserOrigins(identity),
     sitesInChrome: (owner, sites) => chromeSites(env, identity.projectId, owner, sites),
     siteApprovers: async (conversationId) => {
@@ -1922,6 +1924,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (!project) throw new Error('Project is not configured');
       const listed = servicesBlock(services);
       const added = listed ? [{ key: 'services', version: await sha256Hex(listed), text: listed }] : input.told.services !== undefined && input.told.services !== 'none' ? [{ key: 'services', version: 'none', text: 'This workspace has no service URLs now.' }] : [];
+      const people = await testPeopleBlock(env, identity.projectId, identity.workspaceId, await acrossRelease(() => authority().testPeople()));
+      if (people) added.push({ key: 'test-people', version: await sha256Hex(people), text: people });
+      else if (people === '' && input.told['test-people'] !== undefined && input.told['test-people'] !== 'none') added.push({ key: 'test-people', version: 'none', text: 'This project has no test people now.' });
       if (!(await options.runtime().browserConversation(input.conversationId)).root) return added;
       const line = `Workspace ${workspace?.name ?? project.name}; project ${project.name}; branch ${workspace?.branch ?? project.baseBranch}. Cloud reads remain available without a machine. Only the user approves lifecycle scripts in Environment, enters secrets, answers protected interactive prompts and shares QA outside GitSpace; your tools cannot do these.`;
       return [{ key: 'workspace', version: line, text: line }, { key: 'asking', version: await sha256Hex(ENDING_A_TURN), text: ENDING_A_TURN }, ...added];
