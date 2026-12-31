@@ -33,6 +33,7 @@ function scripted(replies: Array<(context: Context) => AssistantMessage>) {
   return { model, contexts };
 }
 const toolText = (context: Context | undefined) => (context?.messages ?? []).flatMap((message) => message.role === 'toolResult' ? message.content.flatMap((part) => part.type === 'text' ? [part.text] : []) : []);
+const NO_PLUGINS = { used: [], keepPrivate: false };
 
 /** `asker`'s thread `thread`, opened, and an answer to `prompt` with `model`; its usage recorded in the vault. */
 async function answer(asker: TestClient, model: AssistantModel, prompt = 'The question:\nhow is it going?') {
@@ -53,7 +54,7 @@ describe('the assistant\'s agent (A4)', () => {
     const spentBefore = (await vault().serviceUsage('default', 1)).filter((row) => row.service === 'assistant').reduce((sum, row) => sum + row.requests, 0);
     const { model, contexts } = scripted([() => reply([{ type: 'text', text: 'Nothing is waiting on you.' }], 'stop')]);
     const { result } = await answer(maya, model, 'What GitSpace\'s records say now:\nNothing is waiting on you in GitSpace.\n\nThe question:\nanything for me?');
-    expect(result).toEqual({ status: 'answered', text: 'Nothing is waiting on you.', rounds: 0, suggestions: [], changes: [] });
+    expect(result).toEqual({ status: 'answered', text: 'Nothing is waiting on you.', rounds: 0, suggestions: [], changes: [], plugins: NO_PLUGINS });
     expect(contexts).toHaveLength(1);
     expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual(['find_tools', 'call_tool', 'find_workspaces', 'ask_ghost', 'read_skill', 'find_changes', 'suggest_change']);
     const rows = (await vault().serviceUsage('default', 1)).filter((row) => row.service === 'assistant');
@@ -113,7 +114,7 @@ describe('the assistant\'s agent (A4)', () => {
     expect(contexts).toHaveLength(ASSISTANT_MAX_ROUNDS + 2);
     expect(JSON.stringify(contexts[ASSISTANT_MAX_ROUNDS]?.messages.at(-1))).toContain(`You have used all ${ASSISTANT_MAX_ROUNDS} rounds of tool calls`);
     expect(toolText(contexts.at(-1)).at(-1)).toBe(`No tool calls left: all ${ASSISTANT_MAX_ROUNDS} rounds are used. Answer from what you read.`);
-    expect(result).toEqual({ status: 'answered', text: 'Still looking.', rounds: ASSISTANT_MAX_ROUNDS, suggestions: [], changes: [] });
+    expect(result).toEqual({ status: 'answered', text: 'Still looking.', rounds: ASSISTANT_MAX_ROUNDS, suggestions: [], changes: [], plugins: NO_PLUGINS });
     expect(await thread.calls(maya.principalId)).toHaveLength(ASSISTANT_MAX_ROUNDS);
   });
 
@@ -160,7 +161,7 @@ describe('the assistant\'s agent (A4)', () => {
   it('fails with the model\'s error', async () => {
     const maya = await client();
     const { model } = scripted([() => { throw new Error('The provider is down'); }]);
-    expect((await answer(maya, model)).result).toEqual({ status: 'failed', reason: 'The provider is down', suggestions: [], changes: [] });
+    expect((await answer(maya, model)).result).toEqual({ status: 'failed', reason: 'The provider is down', suggestions: [], changes: [], plugins: NO_PLUGINS });
   });
   it('answers one question at a time in a thread', async () => {
     const maya = await client();
