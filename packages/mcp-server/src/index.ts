@@ -26,7 +26,8 @@ export interface GitSpaceMcpOptions {
 }
 /** What an app sees that works through its person's agent. */
 const THROUGH_AGENT: Readonly<Record<string, true>> = { 'assistant.ask': true, 'assistant.wait': true };
-const BrowsedSchema = z.object({ url: z.string(), title: z.string(), text: z.string(), picture: z.string() });
+/** A page the cloud browser shows: `text` begins with its title and address. */
+const BrowsedSchema = z.object({ text: z.string(), picture: z.string() });
 const PluginToolsSchema = z.object({ tools: z.array(z.object({ name: z.string(), plugin: z.string(), description: z.string(), inputSchema: z.looseObject({ type: z.literal('object') }).catch({ type: 'object' }), annotations: z.looseObject({}) })) });
 type RpcCall = (input: unknown, options: { signal: AbortSignal; timeoutMs: number; retry: false }) => Promise<RpcResult>;
 const resourceReaders: Record<string, { path: string; description: string }> = {
@@ -284,8 +285,8 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
         const args = message.params.arguments;
         const value = await execute(entry.path, entry.path === 'assistant.ask' && session !== null && args?.thread == null ? { ...args, thread: session } : args, signal);
         if (entry.path === 'assistant.browse') {
-          const { picture, ...page } = BrowsedSchema.parse(value.result);
-          return { content: [{ type: 'text', text: `${page.title}\n${page.url}\n\n${page.text}` }, { type: 'image', data: picture, mimeType: 'image/jpeg' }] };
+          const { text, picture } = BrowsedSchema.parse(value.result);
+          return { content: [{ type: 'text', text }, { type: 'image', data: picture, mimeType: 'image/jpeg' }] };
         }
         return { content: [{ type: 'text', text: JSON.stringify(value) }, ...fileLinks(entry.path, message.params.arguments, value.result)], structuredContent: value };
       } catch (error) {

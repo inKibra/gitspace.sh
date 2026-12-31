@@ -90,6 +90,8 @@ export function toolAllowed(grant: CatalogGrant, path: string, input?: unknown):
   const procedure = gitspaceContract.procedures.get(path);
   if (!procedure || !accountRpcAuthority(path) || excluded(path) || !grant.capabilities.includes(requiredCapability(path, procedure._def.kind))) return false;
   if (requiresOperatorDecision(path, input) && !grant.capabilities.includes('operator.decide')) return false;
+  // It waits for what an ask began.
+  if (path === 'assistant.wait' && !toolAllowed(grant, 'assistant.ask')) return false;
   const readOnly = reviewedAnnotations[path]?.readOnlyHint === true;
   if (procedure._def.kind !== 'mutation' && !readOnly && !grant.capabilities.includes('rpc.write')) return false;
   if (path === 'machines' && !grant.capabilities.includes('fleet.control')) return false;

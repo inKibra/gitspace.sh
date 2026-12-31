@@ -25,7 +25,7 @@ async function connect(capabilities: string[], way: McpWay | null = null, header
     asked.push(input);
     return ok(answered(input.thread ?? 'new-thread'));
   });
-  const browse = server.implement(assistantBrowseContract).handler(async () => ok({ url: 'https://crumb.example/', title: 'Crumb', text: '- button "Order" [ref=e1]', picture: 'anBlZw==' }));
+  const browse = server.implement(assistantBrowseContract).handler(async () => ok({ url: 'https://crumb.example/', title: 'Crumb', text: 'Crumb\nhttps://crumb.example/\n\n- button "Order" [ref=e1]', picture: 'anBlZw==' }));
   const list = server.implement(listPluginToolsContract).handler(async () => ok({
     tools: [{ name: 'linear_create_issue', plugin: 'Linear', description: 'Creates an issue.', inputSchema: { type: 'object', properties: { title: { type: 'string' } } }, annotations: { readOnlyHint: false } }], problems: [],
   }));
@@ -54,7 +54,7 @@ describe('through the person\'s agent', () => {
 
   test('is a tool only for a connection that may prompt, and says that it may delete', async () => {
     const reader = await connect(['rpc.read', 'rpc.write']);
-    try { expect(await names(reader.client)).not.toContain('gitspace_ask'); } finally { await reader.client.close(); }
+    try { expect((await names(reader.client)).filter((name) => name === 'gitspace_ask' || name === 'gitspace_wait')).toEqual([]); } finally { await reader.client.close(); }
     const prompting = await connect(['rpc.read', 'session.prompt']);
     try {
       const tool = (await prompting.client.listTools()).tools.find((candidate) => candidate.name === 'gitspace_ask');
@@ -95,15 +95,15 @@ describe('straight with the tools', () => {
     } finally { await client.close(); }
   });
 
-  test('has no plugin\'s tool where none was chosen, nor for a connection from before the choice', async () => {
-    for (const way of [{ kind: 'tools', groups: { work: 'look' }, plugins: { 'linear-1': 'off' } }, null] satisfies (McpWay | null)[]) {
-      const { client, used } = await connect(capabilities, way);
-      try {
-        expect(await names(client)).not.toContain('linear_create_issue');
-        await expect(client.callTool({ name: 'linear_create_issue', arguments: {} })).rejects.toThrow('Unknown or unavailable tool');
-        expect(used).toEqual([]);
-      } finally { await client.close(); }
-    }
+  test.each<[string, McpWay | null]>([
+    ['where none was chosen', { kind: 'tools', groups: { work: 'look' }, plugins: { 'linear-1': 'off' } }], ['for a connection from before the choice', null],
+  ])('has no plugin\'s tool %s', async (_, way) => {
+    const { client, used } = await connect(capabilities, way);
+    try {
+      expect(await names(client)).not.toContain('linear_create_issue');
+      await expect(client.callTool({ name: 'linear_create_issue', arguments: {} })).rejects.toThrow('Unknown or unavailable tool');
+      expect(used).toEqual([]);
+    } finally { await client.close(); }
   });
 
   test('gives a page of the cloud browser as text and a picture', async () => {
