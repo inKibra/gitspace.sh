@@ -3,15 +3,18 @@ import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { accountRpcAuthority } from '@gitspace/protocol/account-rpc';
 import { OPERATOR_SESSION_COMMANDS, requiredCapability, requiredAdministrativeCapability, requiresImageSelectionControl, requiresOperatorDecision, type DeviceScope } from '@gitspace/protocol/device-grant';
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
+import { wayAllows, type McpWay } from '@gitspace/protocol/mcp-way';
 import { reviewedAnnotations } from './annotations.js';
 import { toolDescriptions } from './descriptions.js';
 import { ergonomicInputSchema, normalizeToolInput, TOOL_NAME_OVERRIDES, TOOL_TITLE_OVERRIDES } from './ergonomics.js';
 export { normalizeToolInput };
 
-/** The grant a catalog is built for: the backing device's capabilities and scope. */
+/** The grant a catalog is built for: the backing device's capabilities and scope, and for an MCP connection how it works
+ * with GitSpace. */
 export interface CatalogGrant {
   capabilities: readonly string[];
   scope: DeviceScope;
+  way?: McpWay | null;
 }
 export interface CatalogEntry { name: string; path: string; tool: Tool }
 
@@ -34,6 +37,8 @@ export const excluded = (path: string) => path.startsWith('providers.login.') ||
   'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'settings.steps.get', 'settings.steps.set', 'settings.square.get', 'settings.square.set', 'settings.joining.get', 'settings.joining.set',
   'team.onboarding.get', 'team.onboarding.set', 'team.onboarding.people', 'team.onboarding.remind', 'skills.list', 'skills.update',
   'people.signInLink', 'team.join.set', 'team.join.waiting', 'team.join.admit', 'spaceApi.call', 'spaceApi.act', 'workspace.review.github',
+  // The plugins' tools are listed by their own names, not by these two.
+  'mcp.tools.list', 'mcp.tools.call',
 ].includes(path);
 /** Without `operator.decide`, a session command that decides as the person is left out of the schema. */
 function agentInputSchema(path: string, schema: Record<string, unknown>, decides: boolean): Record<string, unknown> {
@@ -90,6 +95,7 @@ export function toolAllowed(grant: CatalogGrant, path: string, input?: unknown):
   if (path === 'machines' && !grant.capabilities.includes('fleet.control')) return false;
   const admin = requiredAdministrativeCapability(path, input);
   if (admin && (grant.scope.kind !== 'user' || !grant.capabilities.includes('rpc.write') || !grant.capabilities.includes(admin))) return false;
+  if (!wayAllows(grant.way ?? null, path, readOnly)) return false;
   return !requiresImageSelectionControl(path, input) || grant.capabilities.includes('deployment.control');
 }
 
@@ -112,9 +118,11 @@ export function buildToolCatalog(grant: CatalogGrant): CatalogEntry[] {
     const name = toolName(path);
     if (names.has(name)) throw new Error('MCP tool name collision');
     names.add(name);
+    // A page's picture goes back as an image, not as data: such an answer has no output schema.
     entries.push({ name, path, tool: {
       name, title: title(path), description: `${toolDescriptions[path]} Authority: ${authority}.${authority === 'machine' ? ' Supply the explicit machineId; no holder or default machine is selected.' : ''}`,
-      inputSchema: ergonomicInputSchema(path, agentInputSchema(path, representation.inputSchema, grant.capabilities.includes('operator.decide')), isReadOnly(path)) as Tool['inputSchema'], outputSchema: objectSchema({ result: embedSchema(representation.outputSchema, '#/properties/result') }) as Tool['outputSchema'],
+      inputSchema: ergonomicInputSchema(path, agentInputSchema(path, representation.inputSchema, grant.capabilities.includes('operator.decide')), isReadOnly(path)) as Tool['inputSchema'],
+      ...(path === 'assistant.browse' ? {} : { outputSchema: objectSchema({ result: embedSchema(representation.outputSchema, '#/properties/result') }) as Tool['outputSchema'] }),
       annotations: reviewedAnnotations[path],
     } });
   }
@@ -128,6 +136,7 @@ export const ASSISTANT_DENY: Readonly<Record<string, string>> = {
   'chatter.watch': 'an event stream',
   'audit.export': 'a bulk export',
   'waitFor': 'a wait longer than an answer may take',
+  'assistant.wait': 'its own answer',
   'workspace.search': 'the same search as find_workspaces with a query',
   'inspector.transcriptContent': 'full conversation row content',
   'inspector.traces.get': 'a whole transcript synced from outside',

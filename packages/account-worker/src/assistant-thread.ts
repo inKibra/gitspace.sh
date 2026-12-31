@@ -1,19 +1,20 @@
 // The GitSpace assistant's memory of one thread for one asker (map §3, Q1): one object per Slack thread and asker, or
 // per MCP client thread string and person, so one asker's subject and tool results never reach another asker in the same
-// Slack thread. It keeps the thread's subject, a bounded ledger of the agent's tool calls (tool, arguments, outcome and
-// result size, never a result body) and the last answers GitSpace wrote. The agent runs here (`answer`,
-// `assistant-agent.ts`), one run at a time; the question it answers is never stored. A Slack thread also keeps the prompts
-// sent to workspaces from it and posts how they end (`assistant_tasks`, `assistant-tasks.ts`). A thread of Slack's Agents
+// Slack thread. A Slack thread keeps its subject, a bounded ledger of the agent's tool calls (tool, arguments, outcome
+// and result size, never a result body) and the last answers GitSpace wrote. The agent runs here (`answer`,
+// `assistant-agent.ts`), one run at a time; the question it answers is never stored. It also keeps the prompts sent to
+// workspaces from it and posts how they end (`assistant_tasks`, `assistant-tasks.ts`). A thread of Slack's Agents
 // & AI Apps surface keeps the channel it is about and the subject its title names (`assistant_slack_view`), no message
-// text. Every row is dropped ASSISTANT_THREAD_TTL_MS after the thread's last activity, by the one alarm set at that
-// deadline.
+// text. An MCP thread is a chat (`assistant-chat.ts`): the app that asks has no other record of what was said. Every row
+// is dropped ASSISTANT_THREAD_TTL_MS after the thread's last activity, by the one alarm set at that deadline.
 // The same class also holds each person's own chat with GitSpace, in an object of its own (`assistant-chat.ts`), with none
 // of the thread's rows and no deadline. It is no class of its own because Cloudflare refuses a Worker that lacks a class
 // an install has objects of, which is what going back a release would be.
 import { z } from 'zod';
 import { accountObject } from './account-objects.js';
 import type { AssistantAgentRequest, AssistantAgentResult } from './assistant-agent.js';
-import { AssistantBrowser } from './assistant-browser.js';
+import { AssistantBrowser, BROWSE_MS, browserHost, type Browse, type BrowseView } from './assistant-browser.js';
+import type { ProjectViewer } from './project-authority.js';
 import type { AssistantTask } from './assistant-tasks.js';
 import { ASSISTANT_REQUEST_PREFIX } from './automation-turns.js';
 import { base64url } from './github-api.js';
@@ -233,7 +234,7 @@ export class AssistantThreadDO extends BudgetedDurableObject {
     return shared.text;
   }
 
-  // ── A person's own chat (`assistant-chat.ts`), in an object of its own beside the threads ──
+  // ── A chat (`assistant-chat.ts`): a person's own, in an object of its own beside the threads ──
 
   #chat: AssistantChat | null = null;
   /** The chat of `principalId`, which this object then is. */
@@ -253,6 +254,27 @@ export class AssistantThreadDO extends BudgetedDurableObject {
   chatClear(principalId: string): void { this.chat(principalId).clear(); }
   /** Whether anything is in the chat; nothing of it is read. */
   chatHeld(principalId: string): boolean { return this.chat(principalId).held(); }
+
+  // ── A conversation an app has for its person over MCP: a chat too, forgotten with the thread ──
+
+  /** Keeps the question and starts answering it. */
+  async threadAsk(key: AssistantThreadKey, asked: ChatQuestion): Promise<void> {
+    await this.open(key);
+    this.chat(key.principalId).ask(asked);
+  }
+  /** The thread's last exchange, after waiting at most `ms` for its answer. */
+  async threadWait(principalId: string, ms: number): Promise<ChatRow> {
+    this.owned(principalId);
+    const chat = this.chat(principalId), last = chat.page({}).rows.at(-1);
+    if (last === undefined) throw new Error('Nothing was asked in this thread');
+    await chat.written(last.id, ms);
+    return chat.entry(last.id);
+  }
+  /** Uses this thread's browser for an app that browses itself (`assistant.browse`). */
+  async threadBrowse(key: AssistantThreadKey, asked: Browse, caller: ProjectViewer): Promise<BrowseView> {
+    await this.open(key);
+    return this.#browser.browse(browserHost(this.env, caller), asked, AbortSignal.timeout(BROWSE_MS));
+  }
 
   /** Answers `request` with the assistant's agent, as the thread's asker, after any run already in progress. Its tool
    * calls are kept here; the question is not. */
@@ -329,6 +351,8 @@ export class AssistantThreadDO extends BudgetedDurableObject {
       return;
     }
     for (const table of ['assistant_calls', 'assistant_answers', 'assistant_tasks', 'assistant_slack_view', 'assistant_thread']) this.ctx.storage.sql.exec(`DELETE FROM ${table}`);
+    this.#chat = null;
+    this.ctx.storage.sql.exec('DROP TABLE IF EXISTS assistant_chat_entries; DROP TABLE IF EXISTS assistant_chat');
   }
 
   private row(): ThreadRow | undefined {

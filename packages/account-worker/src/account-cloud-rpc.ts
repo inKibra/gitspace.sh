@@ -50,6 +50,7 @@ import { machineProfileCloudProcedures } from './account-machine-profiles-rpc.js
 import { scriptCloudProcedures } from './account-scripts-rpc.js';
 import { slackCloudProcedures } from './account-slack-rpc.js';
 import { assistantCloudProcedures } from './account-assistant-rpc.js';
+import { pluginToolCloudProcedures } from './account-plugin-tools-rpc.js';
 import { chatCloudProcedures } from './account-chat-rpc.js';
 import { storageIncidentProcedures } from './storage-quarantine.js';
 import { createCloudProject, projectOperationView, readCloudSpaceView } from './cloud-project.js';
@@ -696,9 +697,9 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     storageIncidents: storageIncidentProcedures(env, viewer),
     github: githubCloudProcedures(env, viewer),
     slack: slackCloudProcedures(env, principalId, currentDevice),
-    assistant: { ...assistantCloudProcedures(env, deviceId, viewer), chat: chatCloudProcedures(env, viewer, currentDevice) },
+    assistant: { ...assistantCloudProcedures(env, deviceId, viewer, currentDevice), chat: chatCloudProcedures(env, viewer, currentDevice) },
     ghost: { ask: ghostAsk },
-    mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
+    mcp: { ...configuration.mcp, tools: pluginToolCloudProcedures(env, deviceId, currentDevice), composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
     inspector: inspectorCloudProcedures(env, userId, viewer, currentDevice),
     environment: { ...environmentCloudProcedures(env, userId, deviceId, viewer, currentDevice), state: environmentState },
   });

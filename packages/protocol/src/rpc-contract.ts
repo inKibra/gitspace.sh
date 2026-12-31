@@ -1858,6 +1858,26 @@ export const getAssistantPluginsContract = gitspaceRpc.procedure().input(wire.ob
 export const setAssistantPluginContract = gitspaceRpc.procedure().input(wire.object({ connectionId: wire.string, on: wire.boolean })).output(AssistantPluginsCodec)
   .errors({ McpNotFound: rpcErrors.mcpNotFound, OperationFailed: rpcErrors.operationFailed }).mutation();
 
+/** The tools of the caller's plugins their MCP connection gets by name (`mcp-way.ts`), each with its server's own schema
+ * and annotations; `problems`: a plugin whose tools could not be read, and why. */
+export const listPluginToolsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({
+    tools: wire.array(wire.object({ name: wire.string, plugin: wire.string, description: wire.string, inputSchema: CodemodeJsonCodec, annotations: CodemodeJsonCodec })),
+    problems: wire.array(wire.object({ plugin: wire.string, problem: wire.string })),
+  }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Uses one of them, with the login of its plugin; `result` is its server's own (`content`, `structuredContent`,
+ * `isError`). */
+export const callPluginToolContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ name: wire.string, arguments: wire.optional(CodemodeJsonCodec) }))
+  .output(wire.object({ result: CodemodeJsonCodec }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
 /** Starts OAuth sign-in for a Streamable HTTP or SSE connection: returns the authorization server's page to open, or
  * null when the stored grant was refreshed without one. The account Worker's callback finishes it. */
 export const signInMcpConnectionContract = gitspaceRpc
@@ -2186,29 +2206,51 @@ export const slackLinkRemoveContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** Arguments of a suggested MCP tool call, as that tool's input schema takes them. */
-const AssistantArgumentsSchema = z.record(z.string(), z.unknown());
-const AssistantArgumentsCodec = wire.serializable((value): value is z.infer<typeof AssistantArgumentsSchema> => AssistantArgumentsSchema.safeParse(value).success, { id: 'gitspace/assistant-arguments/v1', jsonSchema: AssistantArgumentsSchema });
-/** A change the assistant suggests and never makes: the MCP tool (`gitspace_…`) and arguments the asker may call
- * themselves, through their own connection and its policy, and why. A prompt to a workspace names in `task` the run its
- * call starts (the request id is in its arguments), which MCP Tasks follows. */
-export const AssistantSuggestionCodec = wire.object({
-  tool: wire.string, arguments: AssistantArgumentsCodec, why: wire.string,
-  task: wire.nullable(wire.object({ projectId: wire.string, workspaceId: wire.string, requestId: wire.string })),
+/** A change the assistant made for the asker: `making` began and it is not known how it went; `confirm` waits for their
+ * passkey at `confirmUrl`; `failed` says why in `reason`, a refusal too. */
+export const AssistantChangeCodec = wire.object({
+  title: wire.string, state: wire.enum(['making', 'done', 'confirm', 'failed']), reason: wire.nullable(wire.string), confirmUrl: wire.nullable(wire.string),
+  workspace: wire.nullable(wire.object({ projectId: wire.string, workspaceId: wire.string, name: wire.string, url: wire.string })),
 });
-/** The GitSpace assistant's answer: its text, the thread to send again to continue, what the thread is about, and the
- * changes it suggests. */
+/** A workspace whose agent the assistant set to work: how it is in the board's words, whether a person is next, and what
+ * its agent last said to what the assistant sent it. */
+export const AssistantAgentCodec = wire.object({
+  projectId: wire.string, workspaceId: wire.string, name: wire.string, url: wire.string, working: wire.boolean, state: wire.string, needsYou: wire.boolean, said: wire.nullable(wire.string),
+});
+/** Where a question to the GitSpace assistant is. `state` is about its answer only: `working` (not written yet),
+ * `answered`, or `failed` (`answer` says why); whether an agent it set to work still goes is that agent's `working`.
+ * `thread` continues the conversation. */
 export const AssistantAnswerCodec = wire.object({
-  answer: wire.string, thread: wire.string,
+  thread: wire.string, state: wire.enum(['working', 'answered', 'failed']), answer: wire.nullable(wire.string),
   subject: wire.nullable(wire.object({ kind: wire.enum(['workspace', 'project']), id: wire.string })),
-  suggestions: wire.array(AssistantSuggestionCodec),
+  changes: wire.array(AssistantChangeCodec), agents: wire.array(AssistantAgentCodec),
 });
-/** Asks the GitSpace assistant, as the caller, about what they see in GitSpace. `thread` continues an earlier answer's
- * thread; each person's threads are their own. Its tools only read: a change comes back as a suggestion. */
+export type AssistantAnswer = InputOf<typeof AssistantAnswerCodec>;
+/** Asks the GitSpace assistant, as the caller: the assistant of Slack and Cmd+K, with the same tools. It makes the changes
+ * it is asked for, within what the caller's connection may do. `thread` continues an earlier conversation; each person's
+ * are their own. The call holds for a while and then answers `working`; the answer is written on. */
 export const assistantAskContract = gitspaceRpc
   .procedure()
   .input(wire.object({ question: wire.string, thread: wire.optional(wire.nullable(wire.string)), projectId: wire.optional(wire.nullable(wire.string)) }))
   .output(AssistantAnswerCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Waits for the last question of `thread`: for its answer, then for the agents it set to work, until none works or a
+ * person is next. The call holds for a while and then answers how things are; `state` and each agent's `working` say
+ * whether to wait on. It changes nothing. */
+export const assistantWaitContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ thread: wire.string }))
+  .output(AssistantAnswerCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+const BrowseStepCodec = wire.object({ do: wire.enum(['open', 'click', 'fill', 'press', 'back']), url: wire.optional(wire.string), ref: wire.optional(wire.string), value: wire.optional(wire.string), key: wire.optional(wire.string) });
+/** Uses a cloud browser of the caller's connection (`assistant-browser.ts`): does `steps` in order, then gives what the
+ * page shows, from line `from`, and a picture of it (JPEG, base64). It stays open for five minutes. */
+export const assistantBrowseContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ steps: wire.array(BrowseStepCodec), from: wire.optional(wire.integer({ min: 0 })) }))
+  .output(wire.object({ url: wire.string, title: wire.string, text: wire.string, picture: wire.string }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
@@ -5560,7 +5602,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     link: { preview: slackLinkPreviewContract, confirm: slackLinkConfirmContract, remove: slackLinkRemoveContract },
   },
   assistant: {
-    ask: assistantAskContract,
+    ask: assistantAskContract, wait: assistantWaitContract, browse: assistantBrowseContract,
     chat: {
       read: readChatContract, search: searchChatContract, ask: askChatContract, follow: followChatContract,
       started: startedFromChatContract, delete: deleteChatEntryContract, clear: clearChatContract,
@@ -5579,6 +5621,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       test: testMcpConnectionContract,
     },
     assistant: { get: getAssistantPluginsContract, set: setAssistantPluginContract },
+    tools: { list: listPluginToolsContract, call: callPluginToolContract },
     composio: {
       setup: {
         get: getComposioSetupContract,

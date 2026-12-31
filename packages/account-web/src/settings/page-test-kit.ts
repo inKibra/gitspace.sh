@@ -24,6 +24,16 @@ export function refused(name: string): string | null {
 export function switchOf(label: string): HTMLElement | null {
   return [...document.body.querySelectorAll('[id]')].filter((entry) => entry.textContent === label).map((entry) => document.body.querySelector<HTMLElement>(`[aria-labelledby="${entry.id}"]`)).findLast((entry) => entry !== null) ?? null;
 }
+/** What the menu named `label` says is picked, or null without that menu. */
+export const picked = (label: string): string | null => document.body.querySelector(`button[aria-label="${label}"]`)?.textContent ?? null;
+/** Opens the menu named `label` and answers what it offers. */
+export async function offers(label: string): Promise<HTMLElement[]> {
+  await press(document.body.querySelector(`button[aria-label="${label}"]`));
+  return [...document.body.querySelectorAll<HTMLElement>('[role="option"]')];
+}
+export async function pick(label: string, option: string): Promise<void> {
+  await press((await offers(label)).findLast((entry) => entry.textContent === option));
+}
 export async function type(input: Element | null | undefined, value: string): Promise<void> {
   if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)) throw new Error('No such field');
   await act(() => {

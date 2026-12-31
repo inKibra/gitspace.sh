@@ -3,6 +3,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { deviceProtocolBase64, encodeApiKey } from '@gitspace/protocol/device-grant';
 import { accountRpcAuthority } from '@gitspace/protocol/account-rpc';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
+import { mcpToolGroup } from '@gitspace/protocol/mcp-way';
 import { ASSISTANT_ALLOW, ASSISTANT_DENY, assistantCandidate, buildReadOnlyCatalog, buildToolCatalog, excluded, isReadOnly } from '../src/catalog.js';
 import { createGitSpaceMcpHandler } from '../src/index.js';
 
@@ -68,5 +69,17 @@ describe('shared tool catalog', () => {
     const names = buildToolCatalog(fullGrant).map((entry) => entry.name);
     expect(names.filter((name) => /^gitspace_inspector_(guide_(analyze|submit)|services_)/u.test(name))).toEqual([]);
     expect(names).toEqual(expect.arrayContaining(['gitspace_inspector_guide_put', 'gitspace_runtime_services']));
+  });
+
+  test('every tool is in a group a person can choose', () => {
+    const everything = buildToolCatalog({ ...fullGrant, capabilities: [...fullGrant.capabilities, 'devices.manage'] });
+    expect(everything.filter((entry) => mcpToolGroup(entry.path) === null).map((entry) => entry.path)).toEqual([]);
+  });
+
+  test('a connection that works with the tools has those of its groups: only what reads where it may only look', () => {
+    const entries = buildToolCatalog({ ...fullGrant, way: { kind: 'tools', groups: { work: 'look', environment: 'change', people: 'off' }, plugins: {} } });
+    expect(new Set(entries.map((entry) => mcpToolGroup(entry.path)))).toEqual(new Set(['work', 'environment']));
+    expect(entries.filter((entry) => mcpToolGroup(entry.path) === 'work' && !isReadOnly(entry.path))).toEqual([]);
+    expect(entries.map((entry) => entry.name)).toEqual(expect.arrayContaining(['gitspace_board', 'gitspace_configuration_values_put']));
   });
 });

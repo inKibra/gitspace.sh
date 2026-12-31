@@ -313,7 +313,7 @@ describe('GitSpace MCP server on SDK v2', () => {
     } finally { await client.close(); }
   });
 
-  test('a prompt with the request id `gitspace_assistant_ask` suggested is a task following that run (A9)', async () => {
+  test('a prompt with a request id of the assistant\'s is a task following that run (A9)', async () => {
     const backend = workspace();
     const handler = mcp(backend);
     const requestId = 'assistant:thread-1:nonce-1';

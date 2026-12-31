@@ -18,8 +18,10 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "slack.model.set": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "slack.links.get": { readOnlyHint: true, openWorldHint: false },
   "slack.link.remove": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-  // It keeps the asker's thread and calls a model provider; its tools only read, so it is not destructive (map Q9).
-  "assistant.ask": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  // It calls a model provider and makes what changes its asker asks for.
+  "assistant.ask": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  "assistant.wait": { readOnlyHint: true, openWorldHint: false },
+  "assistant.browse": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   "ghost.ask": { readOnlyHint: true, openWorldHint: false },
   "runtime.snapshot": { readOnlyHint: true, openWorldHint: false },
   "runtime.answer": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },

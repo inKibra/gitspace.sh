@@ -4,15 +4,14 @@
 // (`AssistantThreadDO.runTurnChanged`); nothing polls. The answer said that it was sent (`slack-answers.ts`); the thread
 // posts how it ended, once: in a DM a message, elsewhere one only the asker sees, with Share. A run that waits on a person
 // gets the link where they answer (the secure-input page for a secret, else the question's card in the workspace); Slack
-// never asks for a value. Over MCP a suggested prompt carries the same request id, so the client's own call is an MCP Task
-// following that run.
+// never asks for a value. Over MCP such a prompt carries the same request id, and the app that asked reads its run when it
+// waits (`account-assistant-rpc.ts`).
 import { parse } from 'devalue';
 import { z } from 'zod';
 import { RuntimeRunSchema, type RuntimeRun } from '@gitspace/protocol-runtime/session-controls';
 import { runWait } from '@gitspace/protocol-runtime/run-wait';
 import { accountObject } from './account-objects.js';
-import { runAssistantCalls, type AssistantCall } from './assistant-caller.js';
-import type { AssistantTaskActor } from './assistant-thread.js';
+import { runAssistantCalls, type AssistantActor, type AssistantCall } from './assistant-caller.js';
 import { ASSISTANT_REQUEST_PREFIX } from './automation-turns.js';
 import { escaped } from './slack-app.js';
 import { slackAnswerBlocks } from './slack-actions.js';
@@ -27,8 +26,6 @@ export interface AssistantTaskEnd { outcome: 'finished' | 'failed' | 'withdrawn'
 /** Characters of the agent's reply an outcome quotes. */
 const REPLY_CHARACTERS = 1_500;
 
-/** The procedures that send a workspace a prompt. */
-export const PROMPT_PATHS = ['runtime.session', 'runtime.submit'] as const;
 const mainConversation = { projectId: z.string(), workspaceId: z.string(), conversationId: z.undefined().optional() };
 const SessionPromptSchema = z.looseObject({ ...mainConversation, command: z.looseObject({ type: z.literal('prompt'), requestId: z.string().optional() }) });
 const SubmitPromptSchema = z.looseObject({ ...mainConversation, requestId: z.string().optional() });
@@ -52,7 +49,7 @@ export function assistantTaskRequestId(threadId: string, nonce: string): string 
 }
 
 /** `task`'s run as `actor` reads it (`runtime.session` command `run`); null when it cannot be read. */
-export async function readAssistantTaskRun(env: Env, actor: AssistantTaskActor, task: AssistantTask): Promise<RuntimeRun | null> {
+export async function readAssistantTaskRun(env: Env, actor: AssistantActor, task: AssistantTask): Promise<RuntimeRun | null> {
   const outcome = await runAssistantCalls(env, actor, [{ path: 'runtime.session', input: { projectId: task.projectId, workspaceId: task.workspaceId, command: { type: 'run', requestId: task.requestId } } }]);
   if (outcome.status !== 'answered' || outcome.response.headers.get('content-type')?.startsWith('application/json')) return null;
   const answered = AnsweredSchema.safeParse(parse(await outcome.response.text()));

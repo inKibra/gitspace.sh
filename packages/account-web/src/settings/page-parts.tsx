@@ -16,9 +16,9 @@ export function momentText(at: string | number): string {
   return new Date(at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 }
 
-/** What few people need: `label` alone until it is pressed. */
-export function Fold({ label, children }: { label: string; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
+/** What few people need: `label` alone until it is pressed. `open`: it starts open. */
+export function Fold({ label, open: startsOpen = false, children }: { label: string; open?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(startsOpen);
   return <section aria-label={label} className="flex flex-col items-start gap-2">
     <Button variant="ghost" size="compact" className="-ml-2" leadingIcon={glyph(open ? ChevronDown : ChevronRight)} aria-expanded={open} onClick={() => setOpen((now) => !now)}>{label}</Button>
     {open ? <div className="flex w-full min-w-0 flex-col gap-3">{children}</div> : null}

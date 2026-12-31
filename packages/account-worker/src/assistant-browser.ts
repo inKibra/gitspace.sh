@@ -5,7 +5,9 @@
 import type { RuntimeBrowserArguments, RuntimeToolResult } from '@gitspace/protocol-runtime';
 import { performBrowserAction, type BrowserSemanticTab } from '@gitspace/runtime-machine/browser-semantic';
 import { z } from 'zod';
-import type { BrowserChannel } from './browser-cdp.js';
+import { launchCloudBrowser, type BrowserChannel } from './browser-cdp.js';
+import type { ProjectViewer } from './project-authority.js';
+import { serviceLogin } from './service-access.js';
 
 /** How long the browser stays open unused. */
 const IDLE_MS = 5 * 60_000;
@@ -18,6 +20,8 @@ const DRAW_MS = 300;
 const LINES = 300;
 /** Chrome's Control, which selects everything in a field together with A. */
 const CONTROL = 2;
+/** How long one call of `browse` may take. */
+export const BROWSE_MS = 60_000;
 
 const RefSchema = z.string().min(1).describe('The element: a [ref=…] of the page as the last call showed it.');
 const StepSchema = z.discriminatedUnion('do', [
@@ -46,6 +50,10 @@ export interface AssistantBrowserHost {
   /** The login cookie of the service at `hostname` for whoever asks; null when it is no service of GitSpace's. Refused
    * for a service they may not open. */
   service(hostname: string): Promise<Record<string, unknown> | null>;
+}
+/** The browser's host for `caller`: Cloudflare's Browser Run, and the services they may open. */
+export function browserHost(env: Env, caller: ProjectViewer): AssistantBrowserHost {
+  return { launch: (signal) => launchCloudBrowser(env.BROWSER, signal), service: (hostname) => serviceLogin(env, caller, hostname) };
 }
 
 const pause = (ms: number): Promise<void> => {

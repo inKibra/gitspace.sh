@@ -2,8 +2,7 @@ import { gitSpaceSkill } from './default-skills.js';
 
 /** The GitSpace assistant's built-in playbooks, keyed `assistant-<topic>`. They are separate from `DEFAULT_SKILLS`,
  * which are installed on machines and listed on a workspace's Skills page. Each names the GitSpace MCP tools it uses;
- * every one is a read-only tool. A change is found with `find_changes` and made with `make_change` (suggested with
- * `suggest_change` over MCP), never named here. */
+ * every one is a read-only tool. A change is found with `find_changes` and made with `make_change`, never named here. */
 export const ASSISTANT_SKILLS: Readonly<Record<string, string>> = {
   'assistant-waiting': gitSpaceSkill('assistant-waiting', 'Answer what is waiting on the asker or blocked: questions, approvals, failing automations and notices.', `
 1. Call \`gitspace_board\` (with \`projectId\` when the asker names a project): the rows with \`needsYou\` come first, each with its state and what it waits on; the others waiting are on someone else, their holders in \`heldBy\`.
@@ -35,7 +34,7 @@ Name every workspace that matches, with its project, and say why it matched. Whe
   'assistant-change': gitSpaceSkill('assistant-change', 'Make a change the asker asks for: find the tool that makes it, read the values its arguments need, and make it.', `
 1. \`find_changes\` with the asker's words ("archive workspace", "rename project") lists the tools that make such a change, each with its inputSchema; search a tool's exact name for one listed without its schema.
 2. Read every value its arguments need with \`call_tool\`, never guessing one: \`gitspace_project_list\` with \`lifecycle: 'active'\` gives project ids and each project's \`revision\` (an \`expectedRevision\`); \`gitspace_inspector_view\` with \`workspaceId: null\` lists a project's workspaces, and with a workspace id gives its definition's \`revision\` and \`placement\`, whose \`generation\` is an \`expectedGeneration\` (0 when \`placement\` is null).
-3. \`make_change\` with the tool, those arguments and one sentence why makes it at once, as the asker; where you have \`suggest_change\` instead, it keeps the change for them to make. For work on an existing PR or follow-up on a prior effort, prefer prompting or reopening (\`workspace.restore\`) the existing workspace over \`workspace.create\`; never create a duplicate workspace for an already-linked PR. A refusal says what to fix. A secret value never goes in a change: the asker enters it in GitSpace.
+3. \`make_change\` with the tool, those arguments and one sentence why makes it at once, as the asker. For work on an existing PR or follow-up on a prior effort, prefer prompting or reopening (\`workspace.restore\`) the existing workspace over \`workspace.create\`; never create a duplicate workspace for an already-linked PR. A refusal says what to fix. A secret value never goes in a change: the asker enters it in GitSpace.
 
 Say what was done, what waits for their passkey and what failed, and never that something was done when the tool did not say so.`),
 };

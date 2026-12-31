@@ -83,6 +83,7 @@ export async function handleMcpRequest(
       fetch: signedFetch,
       capabilities: device.capabilities,
       scope: device.scope,
+      way: access.way,
     });
     const response = await handler.fetch(bounded);
     response.headers.set('cache-control', 'private, no-store');

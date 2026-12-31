@@ -689,6 +689,8 @@ export const PROCEDURE_POLICY = {
   'mcp.connections.test': personal,
   'mcp.assistant.get': personal,
   'mcp.assistant.set': personal,
+  'mcp.tools.list': personal,
+  'mcp.tools.call': personal,
   'mcp.composio.setup.get': view,
   'mcp.composio.setup.put': { account: 'account.connections' },
   'mcp.composio.setup.delete': { account: 'account.connections' },
@@ -741,6 +743,8 @@ export const PROCEDURE_POLICY = {
   'slack.link.remove': personal,
   // The assistant answers as its asker: each tool it calls meets that call's own policy.
   'assistant.ask': personal,
+  'assistant.wait': personal,
+  'assistant.browse': personal,
   // One's own chat with GitSpace: whoever calls gets their own, and a change its answer makes meets that call's policy.
   'assistant.chat.read': personal,
   'assistant.chat.search': personal,

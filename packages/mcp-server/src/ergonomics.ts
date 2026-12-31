@@ -12,12 +12,18 @@ type JsonSchema = Record<string, unknown>;
 
 export const TOOL_NAME_OVERRIDES: Readonly<Record<string, string>> = {
   'runtime.submit': 'gitspace_workspace_prompt',
+  'assistant.ask': 'gitspace_ask',
+  'assistant.wait': 'gitspace_wait',
+  'assistant.browse': 'gitspace_browse',
   // What clients have called to list skills since before a person could write one.
   'skills.library': 'gitspace_skills_list',
 };
 
 export const TOOL_TITLE_OVERRIDES: Readonly<Record<string, string>> = {
   'runtime.submit': 'workspace prompt',
+  'assistant.ask': 'ask GitSpace',
+  'assistant.wait': 'wait for GitSpace',
+  'assistant.browse': 'cloud browser',
   'skills.library': 'skills list',
 };
 

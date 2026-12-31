@@ -1,9 +1,11 @@
-// The plugins (MCP connections: Linear, Sentry, a calendar) the assistant uses for the person who asks, in Slack and in
-// their own chat. `find_plugin_tools` searches the tools of every plugin of theirs, `use_plugin_tool` uses one with the
-// login of its connection. The calls themselves are those of a workspace's agents (`createMcpCalls`): what a plugin's
+// The plugins (MCP connections: Linear, Sentry, a calendar) the assistant uses for the person who asks: in Slack and in
+// their own chat all of them, over MCP those their connection gets. `find_plugin_tools` searches their tools,
+// `use_plugin_tool` uses one with the login of its connection. An MCP client that works with the tools itself gets them
+// by name (`named`, `call`). The calls themselves are those of a workspace's agents (`createMcpCalls`): what a plugin's
 // settings refuse is refused here too, and each call is audited as the asker's.
 import type { McpConnection } from '@gitspace/protocol';
 import { scopeAllowsProject, type DeviceScope } from '@gitspace/protocol/device-grant';
+import type { McpReach } from '@gitspace/protocol/mcp-way';
 import { z } from 'zod';
 import type { ActingPerson } from './acting-person.js';
 import { accountObject, principalObject } from './account-objects.js';
@@ -26,10 +28,12 @@ export interface AssistantPlugin { connection: McpConnection; own: boolean; secr
 /** A plugin an answer used. */
 export interface UsedPlugin { label: string; own: boolean }
 
+/** `elsewhere`: the names of those that run on a computer, which only a workspace's agents reach. */
+export interface PluginsThere { plugins: AssistantPlugin[]; elsewhere: string[] }
+
 /** The plugins the assistant uses for `viewer`: their own, but for those they keep from it, then the team's that are on in
- * a project they are in; of two that reach one service, the first. `elsewhere`: the names of those that run on a computer,
- * which only a workspace's agents reach. */
-export async function assistantPlugins(env: Env, viewer: ProjectViewer, scope: DeviceScope): Promise<{ plugins: AssistantPlugin[]; elsewhere: string[] }> {
+ * a project they are in; of two that reach one service, the first. */
+export async function assistantPlugins(env: Env, viewer: ProjectViewer, scope: DeviceScope): Promise<PluginsThere> {
   const { principalId } = viewer;
   const mine = principalObject(env.USER_MCP_CONNECTIONS, principalId);
   const [own, kept, team, projects] = await Promise.all([
@@ -105,11 +109,11 @@ export interface PluginUse { status: 'ok' | 'failed' | 'refused'; text: string; 
  * that others may see it. */
 export interface PluginsSeen { used: UsedPlugin[]; keepPrivate: boolean }
 
-/** The asker's plugins during one answer. */
+/** The asker's plugins during one answer, or one call of an MCP client. `reach`: what is had of each, by its id. */
 export class AssistantPlugins {
   readonly seen: PluginsSeen = { used: [], keepPrivate: false };
   private readonly tools = new Map<string, Promise<PluginTool[]>>();
-  constructor(private readonly env: Env, private readonly actor: AssistantActor, private readonly scope: DeviceScope) {}
+  constructor(private readonly env: Env, private readonly actor: AssistantActor, private readonly scope: DeviceScope, private readonly reach: (connectionId: string) => McpReach) {}
 
   /** The asker, whose logins these are: in Slack only somebody who linked their account to themselves (`assistantCaller`). */
   private async asker(): Promise<{ viewer: ProjectViewer; person: ActingPerson } | { refused: string }> {
@@ -119,8 +123,7 @@ export class AssistantPlugins {
     return { viewer: { principalId, accountRole }, person: { principalId, via, deviceId: device.deviceId, turnId: null, system: false } };
   }
   private calls(viewer: ProjectViewer, person: ActingPerson): McpCalls {
-    // Read for each call: a plugin turned off meanwhile is off.
-    const plugins = async () => (await assistantPlugins(this.env, viewer, this.scope)).plugins;
+    const plugins = async () => (await this.reached(viewer)).plugins;
     const place: McpPlace = {
       projectId: null, workspaceId: null,
       connections: async () => (await plugins()).map(({ connection }) => connection),
@@ -146,17 +149,26 @@ export class AssistantPlugins {
     return `${connection.label} needs ${own ? 'the asker' : 'an Owner or Admin'} to sign in to it again: give them this link: ${page.href}`;
   }
 
-  async find(query: string): Promise<PluginUse> {
-    const asker = await this.asker();
-    if ('refused' in asker) return { status: 'refused', text: asker.refused, unlinked: true };
-    const { plugins, elsewhere } = await assistantPlugins(this.env, asker.viewer, this.scope);
-    const others = elsewhere.length > 0 ? { runOnAComputer: elsewhere, note: 'Only a workspace\'s agents reach those that run on a computer.' } : {};
-    if (plugins.length === 0) return { status: 'ok', text: JSON.stringify({ plugins: [], ...others, add: new URL('/settings?page=my-plugins', this.env.ACCOUNT_URL).href }) };
-    const calls = this.calls(asker.viewer, asker.person);
-    const read = await Promise.all(plugins.map(async (plugin) => {
+  /** The asker's plugins that are not off here, read for each call: one turned off meanwhile is off. */
+  private async reached(viewer: ProjectViewer): Promise<PluginsThere> {
+    const { plugins, elsewhere } = await assistantPlugins(this.env, viewer, this.scope);
+    return { plugins: plugins.filter(({ connection }) => this.reach(connection.id) !== 'off'), elsewhere };
+  }
+  /** The tools of each of `plugins`, or why they can't be read. */
+  private readAll(calls: McpCalls, plugins: readonly AssistantPlugin[]) {
+    return Promise.all(plugins.map(async (plugin) => {
       try { return { plugin, tools: await this.listed(calls, plugin.connection.id), problem: null }; }
       catch (error) { this.tools.delete(plugin.connection.id); return { plugin, tools: [], problem: this.problem(plugin, error) }; }
     }));
+  }
+
+  async find(query: string): Promise<PluginUse> {
+    const asker = await this.asker();
+    if ('refused' in asker) return { status: 'refused', text: asker.refused, unlinked: true };
+    const { plugins, elsewhere } = await this.reached(asker.viewer);
+    const others = elsewhere.length > 0 ? { runOnAComputer: elsewhere, note: 'Only a workspace\'s agents reach those that run on a computer.' } : {};
+    if (plugins.length === 0) return { status: 'ok', text: JSON.stringify({ plugins: [], ...others, add: new URL('/settings?page=my-plugins', this.env.ACCOUNT_URL).href }) };
+    const read = await this.readAll(this.calls(asker.viewer, asker.person), plugins);
     const words = wordsOf(query);
     const ranked = read.flatMap(({ plugin, tools }) => {
       const label = wordsOf(plugin.connection.label);
@@ -180,13 +192,15 @@ export class AssistantPlugins {
   async use(input: z.infer<typeof UsePluginToolSchema>, began: (title: string, deletes: boolean) => Promise<void>): Promise<PluginUse> {
     const asker = await this.asker();
     if ('refused' in asker) return { status: 'refused', text: asker.refused, unlinked: true };
-    const plugin = (await assistantPlugins(this.env, asker.viewer, this.scope)).plugins.find(({ connection }) => connection.id === input.plugin || connection.label === input.plugin);
+    const plugin = (await this.reached(asker.viewer)).plugins.find(({ connection }) => connection.id === input.plugin || connection.label === input.plugin);
     if (!plugin) return { status: 'refused', text: `There is no plugin ${input.plugin} you may use: find_plugin_tools lists them.` };
     const { connection, own } = plugin, calls = this.calls(asker.viewer, asker.person);
     try {
       const tool = (await this.listed(calls, connection.id)).find(({ name }) => name === input.tool);
       if (!tool) return { status: 'refused', text: `${connection.label} has no tool ${input.tool}: find_plugin_tools lists them.` };
-      if (!pluginToolReads(tool)) await began(`${connection.label}: ${tool.annotations?.title ?? tool.title ?? wordsOf(tool.name).join(' ')}`, pluginToolDeletes(tool));
+      const reads = pluginToolReads(tool);
+      if (!reads && this.reach(connection.id) === 'look') return { status: 'refused', text: onlyLooks(connection.label) };
+      if (!reads) await began(`${connection.label}: ${tool.annotations?.title ?? tool.title ?? wordsOf(tool.name).join(' ')}`, pluginToolDeletes(tool));
       if (!this.seen.used.some(({ label }) => label === connection.label)) this.seen.used.push({ label: connection.label, own });
       if (own && input.share !== true) this.seen.keepPrivate = true;
       const { value, handoff } = await calls.invoke(z.json().parse({ connectionId: connection.id, name: input.tool, arguments: input.arguments ?? {} }), AbortSignal.timeout(USE_MS));
@@ -198,4 +212,56 @@ export class AssistantPlugins {
       return { status: 'failed', text: this.problem(plugin, error) };
     }
   }
+
+  /** Every tool of the asker's plugins under a name of its own (`linear_create_issue`), for an MCP client that calls them
+   * itself; of a plugin it may only look in, those that read. */
+  async named(): Promise<{ tools: NamedPluginTool[]; problems: { plugin: string; problem: string }[] }> {
+    const asker = await this.asker();
+    if ('refused' in asker) throw new Error(asker.refused);
+    const { plugins } = await this.reached(asker.viewer), read = await this.readAll(this.calls(asker.viewer, asker.person), plugins), prefixes = prefixesOf(plugins);
+    return {
+      tools: read.flatMap(({ plugin: { connection }, tools }) => tools.filter((tool) => this.reach(connection.id) === 'change' || pluginToolReads(tool)).map((tool): NamedPluginTool => ({
+        name: nameOf(prefixes.get(connection.id) ?? '', tool.name), plugin: connection.label, description: tool.description ?? '', inputSchema: z.json().parse(tool.inputSchema ?? { type: 'object' }),
+        annotations: { ...z.record(z.string(), z.json()).parse(tool.annotations ?? {}), readOnlyHint: pluginToolReads(tool) },
+      }))),
+      problems: read.flatMap(({ plugin: { connection }, problem }) => problem === null ? [] : [{ plugin: connection.label, problem }]),
+    };
+  }
+  /** Uses the tool `named` calls `name`, and gives its server's own result. */
+  async call(name: string, args: z.core.util.JSONType): Promise<z.core.util.JSONType> {
+    const asker = await this.asker();
+    if ('refused' in asker) throw new Error(asker.refused);
+    const { plugins } = await this.reached(asker.viewer), prefixes = prefixesOf(plugins), calls = this.calls(asker.viewer, asker.person);
+    for (const plugin of plugins) {
+      const { connection } = plugin, prefix = prefixes.get(connection.id) ?? '';
+      if (!name.startsWith(`${prefix}_`)) continue;
+      try {
+        const tool = (await this.listed(calls, connection.id)).find((candidate) => nameOf(prefix, candidate.name) === name);
+        if (!tool) continue;
+        if (!pluginToolReads(tool) && this.reach(connection.id) === 'look') throw new Error(onlyLooks(connection.label));
+        const { value, handoff } = await calls.invoke(z.json().parse({ connectionId: connection.id, name: tool.name, arguments: args }), AbortSignal.timeout(USE_MS));
+        return handoff === null ? z.json().parse(value) : { content: [{ type: 'text', text: `${connection.label} is still working on it; its result can't be read from here.` }] };
+      } catch (error) { throw new Error(this.problem(plugin, error)); }
+    }
+    throw new Error(`There is no plugin tool ${name} this connection may use`);
+  }
 }
+
+/** A plugin's tool as an MCP client that calls it itself sees it. */
+export interface NamedPluginTool { name: string; plugin: string; description: string; inputSchema: z.core.util.JSONType; annotations: z.core.util.JSONType }
+/** Characters of a tool's name that every MCP client takes. */
+const NAME_CHARACTERS = 64;
+const nameOf = (prefix: string, tool: string): string => `${prefix}_${tool.replace(/[^A-Za-z0-9_-]+/gu, '_')}`.slice(0, NAME_CHARACTERS);
+/** What the names of each plugin's tools begin with: its own name, numbered where another has the same. */
+function prefixesOf(plugins: readonly AssistantPlugin[]): Map<string, string> {
+  const prefixes = new Map<string, string>(), taken = new Set<string>(['gitspace']);
+  for (const { connection } of plugins) {
+    const base = connection.label.toLowerCase().replace(/[^a-z0-9]+/gu, '_').replace(/^_+|_+$/gu, '').slice(0, 24) || 'plugin';
+    let prefix = base;
+    for (let n = 2; taken.has(prefix); n++) prefix = `${base}_${n}`;
+    taken.add(prefix);
+    prefixes.set(connection.id, prefix);
+  }
+  return prefixes;
+}
+const onlyLooks = (label: string): string => `This connection may only look in ${label}: the person changes that in GitSpace, Settings › MCP clients.`;

@@ -65,7 +65,7 @@ export function BotSignIns({ bot, projects }: { bot: PersonView; projects: reado
     {view && mode.kind === 'create' ? <ClientSecretFlow bot={bot} view={view} projects={projects} onDone={back} onCancel={list} /> : null}
     {view && mode.kind === 'rotate' ? <RotateSecretFlow bot={bot} view={view} connection={mode.connection} onDone={back} onCancel={list} /> : null}
     {view && mode.kind === 'revoke' ? <RevokeSignInFlow bot={bot} view={view} connection={mode.connection} onDone={back} onCancel={list} /> : null}
-    {view && mode.kind === 'edit' ? <McpEditFlow connection={mode.connection} ceiling={view.ceiling ?? null} projects={projects} pending={pending} bot={bot.principalId} onCancel={list}
+    {view && mode.kind === 'edit' ? <McpEditFlow connection={mode.connection} ceiling={view.ceiling ?? null} projects={projects} plugins={null} pending={pending} bot={bot.principalId} onCancel={list}
       onSave={(draft, stepUp) => {
         const { connection } = mode;
         setPending(true);

@@ -1,7 +1,8 @@
-// A person's one endless chat with GitSpace (Cmd+K): what they asked, what GitSpace answered, the changes it made and
-// the workspaces started from it, until they delete it. It lives in an object of its own, named by the person
-// (`chatObject`), of the assistant threads' class (`assistant-thread.ts`). Only calls signed by a browser of theirs reach
-// it (`account-chat-rpc.ts`).
+// A chat with GitSpace that somebody has: what they asked, what GitSpace answered, the changes it made and the workspaces
+// started from it. A person's own (Cmd+K) is endless, until they delete it, and lives in an object of its own, named by
+// the person (`chatObject`), of the assistant threads' class (`assistant-thread.ts`); only calls signed by a browser of
+// theirs reach it (`account-chat-rpc.ts`). A conversation an app has for them over MCP is one too, in its thread's object,
+// and is forgotten with the thread (`account-assistant-rpc.ts`).
 //
 // Everything somebody wrote or read here is in one column of bytes (`body`), never text: an Admin may look into any
 // object's storage (`inspectStorage`), which shows bytes only as their size, in the releases before this one too.
@@ -40,6 +41,8 @@ const WorkspaceSchema = z.object({ projectId: z.string(), workspaceId: z.string(
 const SuggestionSchema = z.object({
   nonce: z.string(), tool: z.string(), argsJson: z.string(), title: z.string(), why: z.string(), expiresAt: z.number(),
   state: z.enum(['open', 'pressed', 'done', 'confirm', 'failed']), reason: z.string().nullable(), confirmUrl: z.string().nullable(), workspace: WorkspaceSchema.nullable(),
+  // The request id a prompt to a workspace was sent under.
+  requestId: z.string().optional(),
 });
 // `suggestions` are the changes the answer made. The name, `expiresAt` and the states are those of the releases that only
 // suggested them, whose rows are here and which can still read these: `open` was never made, `pressed` has begun.
@@ -55,8 +58,10 @@ export interface ChatRow { id: string; state: z.infer<typeof StateSchema>; body:
 export interface ChatRows { rows: ChatRow[]; older: boolean; newer: boolean }
 /** Which part of the chat to read: its end, or before, after or around an exchange. */
 export interface ChatCursor { before?: string; after?: string; around?: string }
-/** A question as its asker's browser sends it, with who they are now. */
-export interface ChatQuestion { id: string; question: string; place: ChatPlace | null; deviceId: string; viewer: ProjectViewer }
+/** A question as its asker's browser sends it, or an app of theirs over MCP, with who they are now. `mcpThread`: the id of
+ * the thread that conversation with an app is, whose prompts to workspaces are named by it, so that what became of them
+ * can be read; absent in a person's own chat. */
+export interface ChatQuestion { id: string; question: string; place: ChatPlace | null; deviceId: string; viewer: ProjectViewer; mcpThread?: string }
 /** What `follow` writes, a line of JSON each (`ChatEventCodec` says what they mean). */
 export const ChatWrittenSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('status'), text: z.string() }),
@@ -289,10 +294,10 @@ export class AssistantChat {
     try {
       if (writing.stop.signal.aborted) return;
       // Loaded on the first question, not at startup: the account worker's startup is near Cloudflare's limit (`GhostDO`).
-      const [{ answerQuestion }, { runAssistant }] = await Promise.all([import('./assistant.js'), import('./assistant-agent.js')]);
+      const [{ answerQuestion }, { runAssistant }, { assistantTaskRequestId }] = await Promise.all([import('./assistant.js'), import('./assistant-agent.js'), import('./assistant-tasks.js')]);
       let places: ChatPlaces = { projects: new Map(), workspaces: new Map() };
       const answered = await answerQuestion(env, {
-        actor: { surface: 'web', deviceId: asked.deviceId }, viewer, question: asked.question, channelProject: place?.projectId ?? null, context: null, agent: true,
+        actor: { surface: asked.mcpThread === undefined ? 'web' : 'mcp', deviceId: asked.deviceId }, viewer, question: asked.question, channelProject: place?.projectId ?? null, context: null, agent: true,
         onProgress: async (status) => { writing.status = status; this.#tell(writing, { type: 'status', text: status }); },
       }, {
         format: chatFormat(env.ACCOUNT_URL), subject: this.#subject(this.page({ before: id }).rows.at(-1), place), lastAnswer: null, open: place,
@@ -301,6 +306,7 @@ export class AssistantChat {
           // What the agent looked up holds the question's words, and nobody reads it back: the chat keeps none of it.
           async recordCall() {},
           keep: async (made) => { this.#made(id, made); },
+          ...(asked.mcpThread === undefined ? {} : { taskId: (nonce: string) => assistantTaskRequestId(asked.mcpThread ?? '', nonce) }),
         }, this.browser, request, {
           signal: writing.stop.signal,
           onText: (round, delta) => {
@@ -332,6 +338,17 @@ export class AssistantChat {
   }
 
   #tell(writing: Writing, written: ChatWritten | null): void { for (const tell of [...writing.tell]) tell(written); }
+
+  /** Whether the answer to `id` is there, after waiting for it for at most `ms`. */
+  async written(id: string, ms: number): Promise<boolean> {
+    const writing = this.#writing.get(id);
+    if (writing === undefined) return true;
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    const tell = (written: ChatWritten | null): void => { if (written === null) resolve(true); };
+    const timer = setTimeout(() => resolve(false), ms);
+    writing.tell.add(tell);
+    try { return await promise; } finally { clearTimeout(timer); writing.tell.delete(tell); }
+  }
 
   /** The answer to `id` as it is written, from its start. It ends at once when nothing is being written. */
   follow(id: string): ReadableStream<Uint8Array> {
@@ -370,11 +387,11 @@ export class AssistantChat {
   }
 
   /** Writes a change that the answer to `id` makes: that it began, then how it went. */
-  #made(id: string, { nonce, tool, argsJson, title, why, outcome }: AssistantMade): void {
+  #made(id: string, { nonce, tool, argsJson, title, why, outcome, task }: AssistantMade): void {
     const made: Body['suggestions'][number] = {
       nonce, tool, argsJson, title, why, expiresAt: 0, state: outcome === null ? 'pressed' : outcome.status === 'refused' ? 'failed' : outcome.status,
       reason: outcome?.status === 'refused' || outcome?.status === 'failed' ? outcome.reason.slice(0, REASON_CHARACTERS) : null,
-      confirmUrl: outcome?.status === 'confirm' ? outcome.confirmation.url : null, workspace: outcome?.status === 'done' ? outcome.workspace : null,
+      confirmUrl: outcome?.status === 'confirm' ? outcome.confirmation.url : null, workspace: outcome?.status === 'done' ? outcome.workspace : null, ...(task === null ? {} : { requestId: task.requestId }),
     };
     this.#change(id, 'answering', (body) => ({ ...body, suggestions: [...body.suggestions.filter((kept) => kept.nonce !== nonce), made] }));
   }

@@ -8,6 +8,7 @@ import {
 import { createBrowserClient } from 'result-rpc/client';
 import { MCP_OAUTH_CONSENT_API, mcpOAuthConsentViewSchema } from '@gitspace/protocol/mcp-authorization';
 import { mcpAccessResultSchema } from '@gitspace/protocol/mcp-access';
+import type { McpWay } from '@gitspace/protocol/mcp-way';
 import { createRoutedTransport } from '@gitspace/protocol/routed-transport';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { HttpResponse, http } from 'msw';
@@ -148,7 +149,7 @@ function settingsInvite(from: TestBrowser, scope: DeviceScope, capabilities: Dev
 }
 
 /** `POST /v1/mcp-access/regrant` from Settings in `from`: the connection's slice becomes `invite`'s. */
-async function regrant(from: TestBrowser, payload: { expectedRevision: number; connectionId: string; invite: SignedDeviceInvite }, stepUp: string | null = null) {
+async function regrant(from: TestBrowser, payload: { expectedRevision: number; connectionId: string; invite: SignedDeviceInvite; way?: McpWay }, stepUp: string | null = null) {
   const path = '/v1/mcp-access/regrant';
   const body = new TextEncoder().encode(JSON.stringify({ userId: env.ACCOUNT_ID, ...payload }));
   const headers: Record<string, string> = { 'content-type': 'application/json', 'x-gitspace-user': env.ACCOUNT_ID, [RPC_DEVICE_HEADER]: signRpcRequest({ deviceId: from.deviceId, signingPrivateKey: from.key, method: 'POST', path, body }) };
@@ -513,6 +514,28 @@ describe('Editing an MCP client\'s slice', () => {
       { action: 'mcp-client.slice', actor: env.ACCOUNT_ID, subject: env.ACCOUNT_ID, detail: expect.objectContaining({ connectionId: original.connectionId, previousDeviceId: original.deviceId, label: 'Desk', change: 'narrow', projectIds: null, capabilities: ['rpc.read'] }), confirmedWith: null },
       { action: 'mcp-client.slice', actor: env.ACCOUNT_ID, subject: env.ACCOUNT_ID, detail: expect.objectContaining({ connectionId: original.connectionId, change: 'widen', capabilities: ['rpc.read', 'rpc.write'] }), confirmedWith: yubikey.credentialId },
     ]);
+  }, 60_000);
+
+  it('works in the way its person chose, which a change of its permissions alone keeps', async () => {
+    const laptop = await signedIn();
+    const created = await settings(laptop, 'create', {
+      expectedRevision: (await settings(laptop, 'status')).revision, label: 'Phone', invite: settingsInvite(laptop, { kind: 'user' }, ['rpc.read', 'rpc.write', 'session.prompt'], 7 * DAY_MS), way: { kind: 'agent', plugins: true },
+    });
+    const bearer = z.string().parse(created.token), connectionId = z.string().parse(created.connections[0]?.connectionId);
+    expect(await toolNames(bearer)).toEqual(['gitspace_ask', 'gitspace_wait']);
+
+    const change = async (capabilities: DeviceCapability[], ttlMs: number, way?: McpWay) => {
+      const { revision } = await settings(laptop, 'status');
+      expect((await regrant(laptop, { expectedRevision: revision, connectionId, invite: settingsInvite(laptop, { kind: 'user' }, capabilities, ttlMs), way })).status).toBe(200);
+      return (await settings(laptop, 'status')).connections[0]?.way;
+    };
+    expect(await change(['rpc.read', 'session.prompt'], 2 * DAY_MS)).toEqual({ kind: 'agent', plugins: true });
+    expect(await toolNames(bearer)).toEqual(['gitspace_ask', 'gitspace_wait']);
+    const looking: McpWay = { kind: 'tools', groups: { environment: 'look' }, plugins: {} };
+    expect(await change(['rpc.read'], DAY_MS, looking)).toEqual(looking);
+    const names = await toolNames(bearer);
+    expect(names).toContain('gitspace_configuration_values_get');
+    expect(names).not.toContain('gitspace_board');
   }, 60_000);
 
   it('keeps an OAuth connection\'s tokens, re-bound to the new grant: they act with its slice and expire with it', async () => {

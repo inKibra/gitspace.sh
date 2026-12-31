@@ -40,7 +40,8 @@ import { ConfirmationVault, PENDING_CONFIRMATION_TABLES, type ConfirmationAnswer
 import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAccessRegrantRequestSchema, mcpAccessStatusRequestSchema, mcpConnectionViewSchema, type McpAccessOperation, type McpAccessResult, type McpAccessView, type McpConnectionKind } from '@gitspace/protocol/mcp-access';
 import { MCP_OAUTH_ACCESS_TOKEN, MCP_STEP_UP_CAPABILITIES } from '@gitspace/protocol/mcp-authorization';
 import { mcpGrantRefusal, sliceProjectIds, sliceWidens, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
-import type { McpAuthorizationVault } from './mcp-authorization.js';
+import { mcpWaySchema, type McpWay } from '@gitspace/protocol/mcp-way';
+import type { McpAuthorizationVault, McpConnectionRecord } from './mcp-authorization.js';
 import { GitLfsKeepInputSchema, GitLfsKeptSchema, GitLfsObjectSchema, GitLfsProtectionSchema, GitLfsSnapshotSchema, projectStorageRoot, type SpaceAuthorityRecord } from '@gitspace/protocol-workspace';
 import {
   credentialAccessRequestSchema,
@@ -1170,6 +1171,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           this.ctx.storage.sql.exec("UPDATE mcp_connections SET kind = CASE WHEN oauth_json IS NULL THEN 'token' ELSE 'oauth' END");
           this.ctx.storage.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS mcp_connections_client_id ON mcp_connections(client_id)');
         });
+      }
+      // How it works with GitSpace (`mcp-way.ts`): the JSON of an McpWay, null for a connection from before.
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(mcp_connections)').toArray().some(column => column.name === 'way_json')) {
+        this.ctx.storage.sql.exec('ALTER TABLE mcp_connections ADD COLUMN way_json TEXT');
       }
       // Google Antigravity and Gemini CLI sign-ins were removed (Google suspends accounts using them from other tools):
       // their stored credentials, sign-ins in progress and account records are deleted.
@@ -3214,7 +3219,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           connectionId: row.id, label: row.label, kind: row.kind, clientId: row.client_id, active: !!this.currentDeviceGrant(row.device_id), deviceId: row.device_id,
           scope: record?.invite.invite.scope ?? null, capabilities: record?.invite.invite.capabilities ?? [],
           expiresAt: record ? deviceGrantExpiresAt(record) : null, createdAt: row.created_at, updatedAt: row.updated_at,
-          oauth: mcpConnectionViewSchema.shape.oauth.parse(row.oauth_json === null ? null : JSON.parse(row.oauth_json)),
+          oauth: mcpConnectionViewSchema.shape.oauth.parse(row.oauth_json === null ? null : JSON.parse(row.oauth_json)), way: this.mcpWay(row.device_id),
         };
       }),
     };
@@ -3249,13 +3254,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** Enrolls a minted MCP client and records its connection: a bearer's hash for a token connection, the client for an
    * OAuth one, the client id and secret hash for a client secret. Advances the revision. Run inside a transaction. */
-  private recordMcpConnection(input: { invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; kind: McpConnectionKind; tokenHash: string | null; oauth: string | null; clientId: string | null; secretHash: string | null; principalId: string }): CredentialVaultResult<{ connectionId: string }> {
+  private recordMcpConnection(input: McpConnectionRecord): CredentialVaultResult<{ connectionId: string }> {
     const enrolled = this.enrollMcpClient(input.invite, input.binding, input.principalId);
     if (enrolled.status === 'error') return enrolled;
     const connectionId = crypto.randomUUID();
     const now = new Date().toISOString();
-    this.ctx.storage.sql.exec('INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json, principal_id, kind, client_id, secret_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      connectionId, input.label, input.binding.deviceId, input.sealedKey, input.tokenHash, now, now, input.oauth, input.principalId, input.kind, input.clientId, input.secretHash);
+    this.ctx.storage.sql.exec('INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json, principal_id, kind, client_id, secret_hash, way_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      connectionId, input.label, input.binding.deviceId, input.sealedKey, input.tokenHash, now, now, input.oauth, input.principalId, input.kind, input.clientId, input.secretHash, input.way === null ? null : JSON.stringify(input.way));
     this.advanceMcpAccessRevision();
     return { status: 'ok', value: { connectionId } };
   }
@@ -3378,7 +3383,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         }
         const recorded = this.recordMcpConnection({
           invite, binding, sealedKey, label, kind: bot ? 'client-secret' : 'token', tokenHash: bot ? null : tokenHash, oauth: null,
-          clientId, secretHash: bot ? tokenHash : null, principalId: owner,
+          clientId, secretHash: bot ? tokenHash : null, principalId: owner, way: create.way ?? null,
         });
         if (recorded.status === 'error') return recorded;
         const detail = { connectionId: recorded.value.connectionId, deviceId: binding.deviceId, label, capabilities: [...invite.invite.capabilities] };
@@ -3421,7 +3426,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         }
         const enrolled = this.enrollMcpClient(invite, binding, owner);
         if (enrolled.status === 'error') return enrolled;
-        this.ctx.storage.sql.exec('UPDATE mcp_connections SET device_id = ?, sealed_key = ?, updated_at = ? WHERE id = ?', binding.deviceId, sealedKey, new Date().toISOString(), row.id);
+        this.ctx.storage.sql.exec('UPDATE mcp_connections SET device_id = ?, sealed_key = ?, updated_at = ?, way_json = COALESCE(?, way_json) WHERE id = ?', binding.deviceId, sealedKey, new Date().toISOString(), regrant.way === undefined ? null : JSON.stringify(regrant.way), row.id);
         this.recordDeviceRevocation(row.device_id);
         oauth?.rebind(row.id, deviceGrantExpiresAt({ invite, binding }));
         // A client secret's access tokens act as the connection's current device, so the next one carries this slice;
@@ -3477,7 +3482,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Internal DO RPC only. Authenticate the bearer before decrypting signing material: a token connection's own bearer,
    * or an unexpired OAuth access token of a connection. Tokens are looked up by their SHA-256: they are 256 random bits,
    * so the lookup's timing reveals nothing that helps guess one. */
-  async resolveMcpAccess(token: string): Promise<{ key: string; device: VerifiedDevice } | null> {
+  async resolveMcpAccess(token: string): Promise<{ key: string; device: VerifiedDevice; way: McpWay | null } | null> {
     const oauth = MCP_OAUTH_ACCESS_TOKEN.test(token);
     if (!oauth && !/^[A-Za-z0-9_-]{43}$/u.test(token)) return null;
     const hash = await this.mcpTokenHash(token);
@@ -3491,7 +3496,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     // The connection may have been rotated, revoked or removed while its key was opened.
     const device = this.currentDeviceGrant(row.device_id);
     if (connection()?.id !== row.id || !device || device.kind !== 'client') return null;
-    return { key, device };
+    return { key, device, way: this.mcpWay(device.deviceId) };
+  }
+
+  /** How the connection behind `deviceId` works with GitSpace; null for one from before there was a choice, and for a
+   * device that is no MCP connection's. */
+  mcpWay(deviceId: string): McpWay | null {
+    const kept = this.ctx.storage.sql.exec<{ way_json: string | null }>('SELECT way_json FROM mcp_connections WHERE device_id = ?', deviceId).toArray()[0]?.way_json ?? null;
+    return kept === null ? null : mcpWaySchema.parse(JSON.parse(kept));
   }
 
   /** OAuth for `/mcp` (`mcp-authorization.ts`), loaded on its first use. */

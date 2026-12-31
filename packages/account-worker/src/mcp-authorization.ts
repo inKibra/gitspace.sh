@@ -2,6 +2,7 @@ import { accountObject } from './account-objects.js';
 import { credentialProtocolBase64, deviceCapabilitySchema, encodeBase64Url, type DeviceBinding, type DeviceCapability, type SignedDeviceInvite, type StepUpAction, type VerifiedDevice } from '@gitspace/protocol';
 import { RPC_DEVICE_HEADER, STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { mcpGrantRefusal, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
+import type { McpWay } from '@gitspace/protocol/mcp-way';
 import type { McpConnectionKind } from '@gitspace/protocol/mcp-access';
 import {
   MCP_CLIENT_SECRET_ID, MCP_OAUTH_CONSENT_API, MCP_OAUTH_CONSENT_PAGE, MCP_STEP_UP_CAPABILITIES, mcpOAuthClientViewSchema, mcpOAuthConsentDecisionSchema, mcpOAuthConsentViewRequestSchema,
@@ -92,6 +93,12 @@ const clientDocumentSchema = clientMetadataSchema.extend({ client_id: z.string()
 export type OAuthReply = { status: number; body: Record<string, string | number | readonly string[]>; headers: Record<string, string> };
 export type AuthorizeOutcome = { kind: 'consent'; requestId: string } | { kind: 'redirect'; location: string } | { kind: 'refused'; status: number; message: string };
 
+/** A new MCP connection: its enrolled client, how it signs in, whose it is, and how it works with GitSpace. */
+export interface McpConnectionRecord {
+  invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; kind: McpConnectionKind; tokenHash: string | null; oauth: string | null; clientId: string | null; secretHash: string | null;
+  principalId: string; way: McpWay | null;
+}
+
 /** What the vault lends this module. */
 export interface McpAuthorizationHost {
   storage: DurableObjectStorage;
@@ -107,7 +114,7 @@ export interface McpAuthorizationHost {
   mintClient(invite: SignedDeviceInvite, label: string, vaultKey: string): Promise<{ binding: DeviceBinding; sealedKey: string }>;
   /** Enrolls the client and records its connection as `principalId`'s (`CredentialVaultDO.recordMcpConnection`); inside
    * a transaction. */
-  recordConnection(input: { invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; kind: McpConnectionKind; tokenHash: string | null; oauth: string | null; clientId: string | null; secretHash: string | null; principalId: string }): CredentialVaultResult<{ connectionId: string }>;
+  recordConnection(input: McpConnectionRecord): CredentialVaultResult<{ connectionId: string }>;
   revokeDevice(deviceId: string): void;
   /** The most `principalId` may grant a client (`sliceCeiling`), or null for a person who is not active. `holder`: a
    * bot's name, which the refusals then name. */
@@ -461,7 +468,7 @@ export class McpAuthorizationVault {
       }
       const recorded = this.host.recordConnection({
         invite, binding, sealedKey, label, kind: 'oauth', tokenHash: null, clientId: null, secretHash: null, principalId: botId ?? again.value.principalId,
-        oauth: JSON.stringify({ client: request.client, redirectHost: new URL(request.redirectUri).host }),
+        oauth: JSON.stringify({ client: request.client, redirectHost: new URL(request.redirectUri).host }), way: decision.way ?? null,
       });
       if (recorded.status === 'error') return recorded;
       decided();

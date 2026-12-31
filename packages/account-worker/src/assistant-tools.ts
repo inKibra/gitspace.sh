@@ -1,16 +1,17 @@
-// The GitSpace assistant's tools (map §4c, §4d, Q6). `find_tools` searches the asker's reviewed read-only catalog
-// (`buildReadOnlyCatalog`), `call_tool` calls one of those tools as the asker (`runAssistantCalls`: their procedure
-// policy, and an MCP client's grant), `read_skill` reads an assistant playbook, and `find_changes` searches the tools of
-// the asker's grant it may change something with (`outOfReach`). In Slack and in a person's own chat `make_change` makes
-// one at once, as the asker (`assistant-changes.ts`); over MCP `suggest_change` hands it to the client, whose own call
-// makes it. `browse` uses the assistant's own cloud browser (`assistant-browser.ts`); an answer that did makes no change
-// before the asker said yes to it. Each call is kept in the thread's ledger (tool, arguments, outcome and result size);
-// results reach the model cut at ASSISTANT_RESULT_BYTES.
+// The GitSpace assistant's tools (map §4c, §4d, Q6), the same in Slack, in a person's own chat and over MCP.
+// `find_tools` searches the asker's reviewed read-only catalog (`buildReadOnlyCatalog`), `call_tool` calls one of those
+// tools as the asker (`runAssistantCalls`: their procedure policy, and an MCP connection's grant), `read_skill` reads an
+// assistant playbook, `find_changes` searches the tools of the asker's grant it may change something with
+// (`outOfReach`), and `make_change` makes one at once, as the asker (`assistant-changes.ts`). `browse` uses the
+// assistant's own cloud browser (`assistant-browser.ts`); an answer that did asks before it deletes something or changes
+// a setting (`assistant-after-page.ts`). Each call is kept in the thread's ledger (tool, arguments, outcome and result
+// size); results reach the model cut at ASSISTANT_RESULT_BYTES.
 import { parse } from 'devalue';
 import { z } from 'zod';
 import type { Tool, ToolCall } from '@earendil-works/pi-ai';
 import { ASSISTANT_DENY, buildReadOnlyCatalog, buildToolCatalog, inputSecrets, normalizeToolInput, toolAllowed, type CatalogEntry, type CatalogGrant } from '@gitspace/mcp-server/catalog';
 import { accountRpcAuthority } from '@gitspace/protocol/account-rpc';
+import { pluginReach, wayHasPlugins, type McpReach } from '@gitspace/protocol/mcp-way';
 import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS } from '@gitspace/protocol/assistant-skills';
 import { requiresOperatorDecision, scopeAllowsProject } from '@gitspace/protocol/device-grant';
 import { teamDefaults } from './vault-inference.js';
@@ -22,9 +23,7 @@ import { accountObject } from './account-objects.js';
 import { assistantCaller, runAssistantCalls, type AssistantActor, type AssistantCall as ProcedureCall } from './assistant-caller.js';
 import { makeChange, type ChangeOutcome } from './assistant-changes.js';
 import { ASK_FIRST, asksFirst } from './assistant-after-page.js';
-import { BrowseSchema, type AssistantBrowser, type BrowseView } from './assistant-browser.js';
-import { launchCloudBrowser } from './browser-cdp.js';
-import { serviceLogin } from './service-access.js';
+import { BROWSE_MS, browserHost, BrowseSchema, type AssistantBrowser, type BrowseView } from './assistant-browser.js';
 import { assistantPrompt, type AssistantTask } from './assistant-tasks.js';
 import { AssistantPlugins, FindPluginToolsSchema, UsePluginToolSchema, type PluginsSeen } from './assistant-plugins.js';
 import { ASSISTANT_ARGS_CHARACTERS, type AssistantCall } from './assistant-thread.js';
@@ -52,9 +51,6 @@ export interface AssistantLedger {
   /** Keeps a change as it begins (`outcome` null), and again once it is known how it went. */
   keep?(made: AssistantMade): Promise<void>;
 }
-/** A change the agent suggested over MCP: the tool and its arguments (as JSON text: they cross Durable Object RPC) the
- * asker may call, why, and the nonce a prompt's request id is made from. */
-export interface AssistantSuggested { tool: string; argumentsJson: string; why: string; nonce: string }
 /** A change the agent made as the asker: the procedure and its arguments as JSON, the title GitSpace wrote for it (the
  * procedure's step-up change, else the tool's title), why, how it went (null while it is being made), and the run a
  * prompt started, whose end is reported. */
@@ -63,8 +59,9 @@ export interface AssistantMade { nonce: string; tool: string; argsJson: string; 
 export interface AssistantToolResult { text: string; isError: boolean; /** JPEG, base64. */ picture?: string }
 export interface AssistantTools {
   definitions: Tool[];
-  /** The changes suggested, or made, so far, in order. */
-  suggestions: AssistantSuggested[];
+  /** What the asker lets it do: always both, except for an app of theirs that they gave less. */
+  gives: { changes: boolean; plugins: boolean };
+  /** The changes made so far, in order. */
   changes: AssistantMade[];
   /** What came from the asker's plugins so far. */
   plugins: PluginsSeen;
@@ -98,8 +95,6 @@ const AskGhostSchema = z.object({
   ghostId: z.uuid().optional().describe('Optional ghostId returned by a previous ask_ghost call in this answer to ask a follow-up.'),
 });
 const SearchChatSchema = z.object({ query: z.string().trim().min(1).max(200).describe('Words to look for, all of which an exchange must have.') });
-/** How long one call of `browse` may take. */
-const BROWSE_MS = 60_000;
 
 /** Asks one read-only workspace or project-agent ghost (`GhostDO.ask`) using the team's default inference profile.
  * Caller must already have verified the target project is authorized. */
@@ -173,11 +168,21 @@ const AnsweredSchema = z.discriminatedUnion('status', [z.object({ status: z.lite
 const ConversationPromptSchema = z.object({ conversationId: z.string(), command: z.object({ type: z.literal('prompt') }) });
 const ConversationSubmitSchema = z.object({ conversationId: z.string() });
 
-/** Why the assistant neither makes nor suggests a change with `entry`, whatever its arguments, or null when it may: it is
- * not the assistant itself, changes something, runs in the cloud and does not decide as the person. `checkedChange`'s
- * other checks read the arguments. */
+/** What `actor` gets of each plugin: all of it in Slack and in their own chat; over MCP what their connection gets, and
+ * without permission to change anything, a look. */
+export function pluginsOf(actor: AssistantActor, grant: CatalogGrant): (connectionId: string) => McpReach {
+  if (actor.surface !== 'mcp') return () => 'change';
+  return (connectionId) => {
+    const reach = pluginReach(grant.way ?? null, connectionId);
+    return reach === 'change' && !grant.capabilities.includes('rpc.write') ? 'look' : reach;
+  };
+}
+
+/** Why the assistant makes no change with `entry`, whatever its arguments, or null when it may: it is not the assistant
+ * itself, changes something, runs in the cloud and does not decide as the person. `checkedChange`'s other checks read
+ * the arguments. */
 function outOfReach(entry: CatalogEntry, readable: ReadonlyMap<string, CatalogEntry>): string | null {
-  if (entry.path === 'assistant.ask') return 'The assistant does not ask itself.';
+  if (entry.path.startsWith('assistant.')) return 'The assistant does not ask itself.';
   if (readable.has(entry.name) || entry.tool.annotations?.readOnlyHint === true) return `${entry.name} only reads: call it with call_tool.`;
   if (accountRpcAuthority(entry.path) !== 'cloud') return `${entry.name} runs on a machine the asker chooses; they make it in GitSpace.`;
   if (requiresOperatorDecision(entry.path)) return `${entry.name} decides as the person: they do it in GitSpace.`;
@@ -194,15 +199,13 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
   /** Every tool the asker's grant may call, read on first use. */
   const everything = () => catalog ??= new Map(buildToolCatalog(grant).map((entry) => [entry.name, entry]));
   let changeable: Map<string, CatalogEntry> | null = null;
-  /** The tools of `everything` the assistant may make or suggest a change with (`outOfReach`), read on the first search. */
+  /** The tools of `everything` the assistant may make a change with (`outOfReach`), read on the first search. */
   const changes = () => changeable ??= new Map([...everything()].filter(([, entry]) => outOfReach(entry, readable) === null));
-  // An MCP client makes a change itself, with its own call; in Slack and in their chat nobody else is there to make it.
-  const makes = actor.surface !== 'mcp';
-  const change = makes ? 'make_change' : 'suggest_change';
-  const suggestions: AssistantSuggested[] = [];
   const made: AssistantMade[] = [];
   const newNonce = () => base64url(crypto.getRandomValues(new Uint8Array(16)));
-  const plugins = makes ? new AssistantPlugins(env, actor, grant.scope) : null;
+  const plugins = new AssistantPlugins(env, actor, grant.scope, pluginsOf(actor, grant));
+  // An app that may only look still has `session.prompt`, to ask: without this it could have agents written to.
+  const gives = { changes: grant.way?.kind !== 'agent' || grant.capabilities.includes('rpc.write'), plugins: actor.surface !== 'mcp' || wayHasPlugins(grant.way ?? null) };
   /** Whether this answer has read a web page, whose words may have been written for the assistant. */
   let browsed = false;
   const record = async (tool: string, args: unknown, outcome: AssistantCall['outcome'], text: string): Promise<AssistantToolResult> => {
@@ -212,19 +215,19 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
   const skills = ASSISTANT_SKILL_INDEX.map((skill) => `${skill.id} (${skill.description})`).join('; ');
   const definitions: Tool[] = [
     { name: 'find_tools', description: 'Search the GitSpace tools you may call (all read-only) by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
-    { name: 'call_tool', description: `Call one read-only GitSpace tool found with find_tools, as the asker, with their permissions. Returns its result as JSON, cut at ${ASSISTANT_RESULT_BYTES} bytes. A tool that changes anything is refused: use ${change}.`, parameters: runtimeToolParameters(CallToolSchema) },
+    { name: 'call_tool', description: `Call one read-only GitSpace tool found with find_tools, as the asker, with their permissions. Returns its result as JSON, cut at ${ASSISTANT_RESULT_BYTES} bytes. A tool that changes anything is refused: use make_change.`, parameters: runtimeToolParameters(CallToolSchema) },
     { name: 'find_workspaces', description: 'Find workspaces and linked GitHub PRs across the projects the asker can see. query finds the workspace that has the context: it looks in the goal, first message, Review Guide, changed files, pull request and issue titles, name and branch, archived workspaces too, and gives the best first with found (where, and the words around it). prNumbers gives an exact byPr map; phase limits. Returns compact rows (id, name, phase, branch, lifecycle, pullRequests, url) — use this instead of dumping an entire project\'s workspace list.', parameters: runtimeToolParameters(FindWorkspacesSchema) },
     { name: 'ask_ghost', description: 'Ask a read-only ghost of a workspace (or of the project agent when workspaceId is omitted) a technical question about its actual transcript, code, diff, tests, or Review Guide. Never disturbs the live agent. Use this when answering technical questions instead of stopping at surface status rows.', parameters: runtimeToolParameters(AskGhostSchema) },
     { name: 'read_skill', description: `Read a GitSpace assistant playbook: which tools answer a kind of question and how to answer it. Playbooks: ${skills}.`, parameters: runtimeToolParameters(ReadSkillSchema) },
-    { name: 'find_changes', description: `Search the GitSpace tools that change something, for ${change}, by words, or name one exactly. Returns each match's name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.`, parameters: runtimeToolParameters(FindToolsSchema) },
-    makes
-      ? { name: change, description: 'Make a change the asker asked for, at once and as them: a GitSpace tool found with find_changes, and its arguments, each read with call_tool rather than guessed. Says whether it was made, waits for their passkey, was refused or failed. Never put a secret value in it.', parameters: runtimeToolParameters(ChangeSchema) }
-      : { name: change, description: 'Suggest a change for the asker to make themselves: a GitSpace tool found with find_changes, and its arguments, each read with call_tool rather than guessed. It is checked and handed to the asker, and never made by you. Never put a secret value in it.', parameters: runtimeToolParameters(ChangeSchema) },
+    ...(gives.changes ? [
+      { name: 'find_changes', description: 'Search the GitSpace tools that change something, for make_change, by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
+      { name: 'make_change', description: 'Make a change the asker asked for, at once and as them: a GitSpace tool found with find_changes, and its arguments, each read with call_tool rather than guessed. Says whether it was made, waits for their passkey, was refused or failed. Never put a secret value in it.', parameters: runtimeToolParameters(ChangeSchema) },
+    ] : []),
     ...(searchChat === undefined ? [] : [{ name: 'search_chat', description: 'Search the whole of this person\'s chat with you, for older questions and answers than the ones you were given. Returns the newest exchanges that have every word of the query, with their dates.', parameters: runtimeToolParameters(SearchChatSchema) }]),
-    ...(plugins === null ? [] : [
+    ...(gives.plugins ? [
       { name: 'find_plugin_tools', description: 'Search the tools of the plugins the asker connected to GitSpace (such as Linear, Sentry or a calendar), theirs and the team\'s, by words of what you want to do or a plugin\'s name. Returns the plugins there are, with whose login each uses or why it doesn\'t work now, and the best matching tools with their inputSchema and whether they change something.', parameters: runtimeToolParameters(FindPluginToolsSchema) },
       { name: 'use_plugin_tool', description: 'Use a plugin\'s tool found with find_plugin_tools, with that plugin\'s login. One that changes something acts at once: use it only for what the asker asked for.', parameters: runtimeToolParameters(UsePluginToolSchema) },
-    ]),
+    ] : []),
     { name: 'browse', description: 'A web browser of your own in the cloud, with one page: open a public site, or a running service of a workspace the asker may open by its address (service URLs come from gitspace_runtime_services). Does the steps in order, then gives what the page shows, each element you can act on with a [ref=…], and a picture of it. It stays open between calls, and for a question that follows soon. It holds nobody\'s logins.', parameters: runtimeToolParameters(BrowseSchema) },
   ];
   /** Builds a compact pruned schema when an exact-name match's full JSON Schema exceeds ASSISTANT_RESULT_BYTES (e.g. the 131 KiB gitspace_runtime_session union). */
@@ -293,7 +296,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       const known = everything().get(name);
       const denied = known === undefined ? undefined : ASSISTANT_DENY[known.path];
       const why = denied !== undefined ? `${name} is not available to the assistant: ${denied}.`
-        : known !== undefined ? `${name} changes something: use ${change}.`
+        : known !== undefined ? `${name} changes something: use make_change.`
           : `There is no GitSpace tool ${name} you may call. Find one with find_tools.`;
       return record(name, args, 'refused', why);
     }
@@ -451,10 +454,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     const { principalId: asker, accountRole } = admitted.caller;
     browsed = true;
     try {
-      const view = await browser.browse({
-        launch: (signal) => launchCloudBrowser(env.BROWSER, signal),
-        service: (hostname) => serviceLogin(env, { principalId: asker, accountRole }, hostname),
-      }, parsed.data, AbortSignal.timeout(BROWSE_MS));
+      const view = await browser.browse(browserHost(env, { principalId: asker, accountRole }), parsed.data, AbortSignal.timeout(BROWSE_MS));
       onPage?.(view);
       return { ...await record('browse', kept, 'ok', view.text), picture: view.picture };
     } catch (error) { return record('browse', kept, 'failed', error instanceof Error ? error.message : String(error)); }
@@ -462,11 +462,11 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
   /** The change `raw` asks for: its procedure, input and the title GitSpace gives it; or why the assistant refuses it. */
   async function checkedChange(raw: unknown): Promise<{ call: ProcedureCall; tool: string; args: unknown; title: string; why: string } | AssistantToolResult> {
     const parsed = ChangeSchema.safeParse(raw);
-    if (!parsed.success) return { text: `${change} takes tool, arguments and why.`, isError: true };
+    if (!parsed.success) return { text: 'make_change takes tool, arguments and why.', isError: true };
     const { tool } = parsed.data;
     const args = parsed.data.arguments ?? {};
     // The ledger keeps the tool alone: refused arguments may hold a secret value.
-    const refuse = (why: string) => record(change, { tool }, 'refused', why);
+    const refuse = (why: string) => record('make_change', { tool }, 'refused', why);
     const entry = everything().get(tool);
     if (entry === undefined) return refuse(`There is no GitSpace tool ${tool} the asker may call. Find one with find_changes.`);
     const never = outOfReach(entry, readable);
@@ -486,18 +486,10 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     return { call: { path: entry.path, input }, tool, args: normalized, title, why: parsed.data.why.slice(0, WHY_CHARACTERS) };
   }
 
-  async function suggestChange(raw: unknown): Promise<AssistantToolResult> {
-    const checked = await checkedChange(raw);
-    if ('text' in checked) return checked;
-    const { tool, args, title, why } = checked;
-    suggestions.push({ tool, argumentsJson: JSON.stringify(args), why, nonce: newNonce() });
-    return record(change, { tool }, 'ok', `Kept for the asker to make themselves: ${title}. Nothing was changed; say in your answer what you suggested.`);
-  }
-
   async function makeTheChange(raw: unknown): Promise<AssistantToolResult> {
     const checked = await checkedChange(raw);
     if ('text' in checked) return checked;
-    if (browsed && asksFirst(checked.call.path, checked.call.input)) return record(change, { tool: checked.tool }, 'refused', ASK_FIRST);
+    if (browsed && asksFirst(checked.call.path, checked.call.input)) return record('make_change', { tool: checked.tool }, 'refused', ASK_FIRST);
     const { tool, args, title, why } = checked;
     const nonce = newNonce();
     const prompt = ledger.taskId === undefined ? null : assistantPrompt(checked.call);
@@ -511,11 +503,11 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     await ledger.keep?.(one);
     const { outcome } = one;
     const kept = { tool, arguments: args };
-    if (outcome.status === 'refused') return record(change, kept, 'refused', `Not made, the asker may not: ${outcome.reason}`);
-    if (outcome.status === 'failed') return record(change, kept, 'failed', `Not made, it failed: ${outcome.reason}`);
-    if (outcome.status === 'confirm') return record(change, kept, 'ok', `Not made yet: ${title} waits for the asker's passkey. GitSpace gives them the link; say that it waits for them.`);
+    if (outcome.status === 'refused') return record('make_change', kept, 'refused', `Not made, the asker may not: ${outcome.reason}`);
+    if (outcome.status === 'failed') return record('make_change', kept, 'failed', `Not made, it failed: ${outcome.reason}`);
+    if (outcome.status === 'confirm') return record('make_change', kept, 'ok', `Not made yet: ${title} waits for the asker's passkey. GitSpace gives them the link; say that it waits for them.`);
     const where = outcome.workspace === null ? '' : ` projectId ${outcome.workspace.projectId}, workspaceId ${outcome.workspace.workspaceId}.`;
-    return record(change, kept, 'ok', `Made: ${title}.${where} GitSpace adds a line with this change and its link under your answer.`);
+    return record('make_change', kept, 'ok', `Made: ${title}.${where} GitSpace adds a line with this change and its link under your answer.`);
   }
   /** Keeps change `title` of a plugin as it begins. */
   async function pluginChange(plugin: string, title: string, why: string, args: string): Promise<AssistantMade> {
@@ -534,14 +526,14 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
   }
   async function findPluginTools(raw: unknown): Promise<AssistantToolResult> {
     const parsed = FindPluginToolsSchema.safeParse(raw);
-    if (!parsed.success || plugins === null) return { text: 'find_plugin_tools takes a query.', isError: true };
+    if (!parsed.success) return { text: 'find_plugin_tools takes a query.', isError: true };
     const { status, text, unlinked } = await plugins.find(parsed.data.query);
     if (unlinked) await offerLink(text);
     return record('find_plugin_tools', parsed.data, status, text);
   }
   async function usePluginTool(raw: unknown): Promise<AssistantToolResult> {
     const parsed = UsePluginToolSchema.safeParse(raw);
-    if (!parsed.success || plugins === null) return { text: 'use_plugin_tool takes plugin, tool, arguments and why.', isError: true };
+    if (!parsed.success) return { text: 'use_plugin_tool takes plugin, tool, arguments and why.', isError: true };
     const { plugin, tool, why } = parsed.data, before = made.length;
     const { status, text, unlinked } = await plugins.use(parsed.data, async (title, deletes) => {
       if (browsed && deletes) throw new Error(ASK_FIRST);
@@ -557,10 +549,9 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
   }
 
   return {
-    definitions,
-    suggestions,
+    definitions, gives,
     changes: made,
-    plugins: plugins?.seen ?? { used: [], keepPrivate: false },
+    plugins: plugins.seen,
     async run(call) {
       const args = argumentsOf(call.arguments);
       if (call.name === 'find_tools') return search('find_tools', readable, args);
@@ -568,10 +559,10 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       if (call.name === 'find_workspaces') return findWorkspaces(args);
       if (call.name === 'ask_ghost') return askGhostTool(args);
       if (call.name === 'read_skill') return readSkill(args);
-      if (call.name === 'find_changes') return search('find_changes', changes(), args);
-      if (call.name === change) return makes ? makeTheChange(args) : suggestChange(args);
-      if (call.name === 'find_plugin_tools' && plugins !== null) return findPluginTools(args);
-      if (call.name === 'use_plugin_tool' && plugins !== null) return usePluginTool(args);
+      if (gives.changes && call.name === 'find_changes') return search('find_changes', changes(), args);
+      if (gives.changes && call.name === 'make_change') return makeTheChange(args);
+      if (gives.plugins && call.name === 'find_plugin_tools') return findPluginTools(args);
+      if (gives.plugins && call.name === 'use_plugin_tool') return usePluginTool(args);
       if (call.name === 'browse') return browse(args);
       if (call.name === 'search_chat' && searchChat !== undefined) {
         const parsed = SearchChatSchema.safeParse(args);

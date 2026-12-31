@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { deviceCapabilitySchema, deviceScopeSchema, signedDeviceInviteSchema } from './device-grant.js';
 import { mcpOAuthClientViewSchema } from './mcp-authorization.js';
 import { sliceCeilingSchema } from './mcp-slice.js';
+import { mcpWaySchema } from './mcp-way.js';
 
 /** Browser-only credential setup, deliberately outside the MCP/RPC tool catalog. An account has any number of MCP
  * connections, each its own client device with its own bearer token, scope and capabilities. `principalId` names a bot
@@ -10,11 +11,12 @@ export const mcpAccessStatusRequestSchema = z.object({ userId: z.string().min(1)
 const mcpAccessChangeSchema = mcpAccessStatusRequestSchema.extend({ expectedRevision: z.number().int().nonnegative() }).strict();
 /** `kind`: `token` (a bearer shown once) for the caller's own connection; `client-secret` (a client id and a secret shown
  * once, exchanged with `grant_type=client_credentials` for one-hour access tokens) for a bot's headless client. */
-export const mcpAccessCreateRequestSchema = mcpAccessChangeSchema.extend({ label: z.string().trim().min(1).max(80), invite: signedDeviceInviteSchema, kind: z.enum(['token', 'client-secret']).default('token') }).strict();
+export const mcpAccessCreateRequestSchema = mcpAccessChangeSchema.extend({ label: z.string().trim().min(1).max(80), invite: signedDeviceInviteSchema, kind: z.enum(['token', 'client-secret']).default('token'), way: mcpWaySchema.optional() }).strict();
 /** Rotate, disable or edit one connection. */
 export const mcpAccessConnectionRequestSchema = mcpAccessChangeSchema.extend({ connectionId: z.string().min(1) }).strict();
-/** Edit a connection's slice: `invite` is the new client grant, issued to a new device under the same connection. */
-export const mcpAccessRegrantRequestSchema = mcpAccessConnectionRequestSchema.extend({ invite: signedDeviceInviteSchema }).strict();
+/** Edit a connection's slice: `invite` is the new client grant, issued to a new device under the same connection; `way`,
+ * when given, how it works from now on. */
+export const mcpAccessRegrantRequestSchema = mcpAccessConnectionRequestSchema.extend({ invite: signedDeviceInviteSchema, way: mcpWaySchema.optional() }).strict();
 export const mcpConnectionViewSchema = z.object({
   connectionId: z.string(),
   label: z.string(),
@@ -33,6 +35,8 @@ export const mcpConnectionViewSchema = z.object({
   /** A connection an MCP client made through OAuth: who it is and where its authorization went. Null for a token
    * connection added in Settings (and from a vault that predates OAuth). Rotating does not apply to it. */
   oauth: z.object({ client: mcpOAuthClientViewSchema, redirectHost: z.string() }).strict().nullable().default(null),
+  /** How it works with GitSpace; null for one from before there was a choice, which gets every tool it may use. */
+  way: mcpWaySchema.nullable().default(null),
 }).strict();
 export const mcpAccessViewSchema = z.object({
   /** Advances with every change to any connection. */

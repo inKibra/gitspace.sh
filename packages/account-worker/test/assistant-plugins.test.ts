@@ -5,6 +5,7 @@ import { env } from 'cloudflare:test';
 import { http, HttpResponse } from 'msw';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
+import type { McpReach } from '@gitspace/protocol/mcp-way';
 import { AssistantPlugins, pluginToolDeletes, pluginToolReads } from '../src/assistant-plugins.js';
 import { resetMcpSignIn } from '../src/mcp-oauth.js';
 import { client, connection, orderBoard, project, rpc, type TestClient } from './assistant-fixtures.js';
@@ -18,7 +19,7 @@ const FoundSchema = z.object({
 });
 /** What an answer for `from` finds for `query`. */
 async function find(from: TestClient, query: string) {
-  const { status, text } = await new AssistantPlugins(env, { surface: 'mcp', deviceId: from.deviceId }, { kind: 'user' }).find(query);
+  const { status, text } = await new AssistantPlugins(env, { surface: 'mcp', deviceId: from.deviceId }, { kind: 'user' }, () => 'change').find(query);
   expect(status, text).toBe('ok');
   return FoundSchema.parse(JSON.parse(text));
 }
@@ -48,7 +49,7 @@ it('tells of a change as it begins and of a read not at all, and keeps what came
   const maya = await client();
   const url = address(), board = orderBoard(url);
   const plugin = await connection(maya.principalId, 'Order board', url);
-  const plugins = new AssistantPlugins(env, { surface: 'mcp', deviceId: maya.deviceId }, { kind: 'user' });
+  const plugins = new AssistantPlugins(env, { surface: 'mcp', deviceId: maya.deviceId }, { kind: 'user' }, () => 'change');
   const began: string[] = [];
   const use = (tool: string, input: Record<string, unknown>) => plugins.use({ plugin, tool, arguments: input, why: 'You asked.' }, async (title) => { began.push(`${title} (${board.orders.length})`); });
   expect(await use('list_orders', {})).toEqual({ status: 'ok', text: 'Open orders: two rye loaves' });
@@ -58,6 +59,21 @@ it('tells of a change as it begins and of a read not at all, and keeps what came
   expect(began).toEqual(['Order board: create order (1)']);
   expect(plugins.seen).toEqual({ used: [{ label: 'Order board', own: true }], keepPrivate: true });
   expect(await use('burn_order', {})).toMatchObject({ status: 'refused' });
+});
+
+it('gives an app the tools of each plugin by a name of their own: all of them, or those that only read where it may only look', async () => {
+  const maya = await client();
+  const url = address(), board = orderBoard(url);
+  await connection(maya.principalId, 'Order board', url);
+  const reaching = (reach: McpReach) => new AssistantPlugins(env, { surface: 'mcp', deviceId: maya.deviceId }, { kind: 'user' }, () => reach);
+  const names = async (reach: McpReach) => (await reaching(reach).named()).tools.map(({ name }) => name);
+  expect(await names('off')).toEqual([]);
+  expect(await names('look')).toEqual(['order_board_list_orders']);
+  expect(await names('change')).toEqual(['order_board_list_orders', 'order_board_create_order']);
+  await expect(reaching('look').call('order_board_create_order', { what: 'a tart' })).rejects.toThrow('Order board');
+  await expect(reaching('off').call('order_board_list_orders', {})).rejects.toThrow('order_board_list_orders');
+  expect(board.orders).toEqual(['two rye loaves']);
+  expect(await reaching('change').call('order_board_create_order', { what: 'a tart' })).toMatchObject({ content: [{ type: 'text', text: 'Open orders: two rye loaves, a tart' }] });
 });
 
 it('gives the page to sign in on for a login that ran out, and uses the others all the same', async () => {

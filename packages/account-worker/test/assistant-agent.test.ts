@@ -1,5 +1,5 @@
 // The GitSpace assistant's agent (map §4b-§4d, A4): it answers from what GitSpace's records already say, calls only
-// read-only tools as the asker, keeps changes as suggestions (never one carrying a secret value), cuts long results,
+// read-only tools and make_change as the asker (never with a secret value), cuts long results,
 // stops calling tools after ASSISTANT_MAX_ROUNDS, fails with its reason, records what it spent under `assistant`, and
 // runs one answer at a time per thread. The model is a scripted fixture, or the team's model faked at OpenAI.
 import { env, runInDurableObject } from 'cloudflare:test';
@@ -7,10 +7,12 @@ import { describe, expect, it } from 'vitest';
 import type { AssistantMessage, Context, ToolCall } from '@earendil-works/pi-ai';
 import { ASSISTANT_MAX_ROUNDS, assistantInstructions, runAssistantAgent, type AssistantModel } from '../src/assistant-agent.js';
 import { AssistantBrowser } from '../src/assistant-browser.js';
-import { ASSISTANT_RESULT_BYTES, createAssistantTools, rankTools } from '../src/assistant-tools.js';
+import { ASSISTANT_RESULT_BYTES, createAssistantTools, rankTools, type AssistantTools } from '../src/assistant-tools.js';
 import { buildReadOnlyCatalog, type CatalogEntry } from '@gitspace/mcp-server/catalog';
 import { assistantThread, type AssistantThreadKey } from '../src/assistant-thread.js';
-import { client, project, PROMPTING, teamModel, threadObject, vault, type TestClient } from './assistant-fixtures.js';
+import { client, project, PROMPTING, teamModel, threadObject, vault, workspace, type TestClient } from './assistant-fixtures.js';
+import type { DeviceCapability } from '@gitspace/protocol';
+import type { McpWay } from '@gitspace/protocol/mcp-way';
 
 const usage = { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120, cost: { input: 0.001, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.003 } };
 function reply(content: AssistantMessage['content'], stopReason: AssistantMessage['stopReason']): AssistantMessage {
@@ -55,32 +57,32 @@ describe('the assistant\'s agent (A4)', () => {
     const spentBefore = (await vault().serviceUsage('default', 1)).filter((row) => row.service === 'assistant').reduce((sum, row) => sum + row.requests, 0);
     const { model, contexts } = scripted([() => reply([{ type: 'text', text: 'Nothing is waiting on you.' }], 'stop')]);
     const { result } = await answer(maya, model, 'What GitSpace\'s records say now:\nNothing is waiting on you in GitSpace.\n\nThe question:\nanything for me?');
-    expect(result).toEqual({ status: 'answered', text: 'Nothing is waiting on you.', rounds: 0, suggestions: [], changes: [], plugins: NO_PLUGINS });
+    expect(result).toEqual({ status: 'answered', text: 'Nothing is waiting on you.', rounds: 0, changes: [], plugins: NO_PLUGINS });
     expect(contexts).toHaveLength(1);
-    expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual(['find_tools', 'call_tool', 'find_workspaces', 'ask_ghost', 'read_skill', 'find_changes', 'suggest_change', 'browse']);
+    expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual(['find_tools', 'call_tool', 'find_workspaces', 'ask_ghost', 'read_skill', 'find_changes', 'make_change', 'browse']);
     const rows = (await vault().serviceUsage('default', 1)).filter((row) => row.service === 'assistant');
     expect(rows.reduce((sum, row) => sum + row.requests, 0)).toBe(spentBefore + 1);
     expect(rows.find((row) => row.model === 'openai/fake')).toMatchObject({ workspaceId: '' });
   });
 
-  it('calls a write tool only as a suggestion, kept and never made; one carrying a secret value is refused', async () => {
+  it('makes a change only with make_change, which leaves one that needs a passkey to the asker; one carrying a secret value is refused', async () => {
     const maya = await client();
     const { projectId, name, revision } = await project(maya.principalId);
     const secret = ['figma', crypto.randomUUID()].join('-');
     const { model, contexts } = scripted([
       () => reply([
         call('direct', 'call_tool', { name: 'gitspace_project_archive', arguments: { projectId, expectedRevision: revision } }),
-        call('secret', 'suggest_change', { tool: 'gitspace_secrets_personal_set', arguments: { projectId, name: 'FIGMA_TOKEN', value: secret }, why: 'You need it.' }),
-        call('suggest', 'suggest_change', { tool: 'gitspace_project_archive', arguments: { projectId, expectedRevision: revision }, why: 'It is done.' }),
+        call('secret', 'make_change', { tool: 'gitspace_secrets_personal_set', arguments: { projectId, name: 'FIGMA_TOKEN', value: secret }, why: 'You need it.' }),
+        call('change', 'make_change', { tool: 'gitspace_project_archive', arguments: { projectId, expectedRevision: revision }, why: 'It is done.' }),
       ], 'toolUse'),
-      () => reply([{ type: 'text', text: 'I suggested archiving it.' }], 'stop'),
+      () => reply([{ type: 'text', text: 'It waits for your passkey.' }], 'stop'),
     ]);
     const { result, key } = await answer(maya, model);
     const results = toolText(contexts[1]);
-    expect(results[0]).toBe('gitspace_project_archive changes something: use suggest_change.');
+    expect(results[0]).toBe('gitspace_project_archive changes something: use make_change.');
     expect(results[1]).toBe('gitspace_secrets_personal_set carries a secret value, which never passes through the assistant: the asker enters it in GitSpace themselves.');
-    expect(results[2]).toContain(`Kept for the asker to make themselves: Archive project ${name}.`);
-    expect(result).toMatchObject({ status: 'answered', changes: [], suggestions: [{ tool: 'gitspace_project_archive', argumentsJson: JSON.stringify({ projectId, expectedRevision: revision }), why: 'It is done.' }] });
+    expect(results[2]).toContain(`Not made yet: Archive project ${name} waits for the asker's passkey.`);
+    expect(result).toMatchObject({ status: 'answered', changes: [{ tool: 'project.archive', argsJson: JSON.stringify({ projectId, expectedRevision: revision }), why: 'It is done.', outcome: { status: 'confirm' } }] });
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'active' });
     await runInDurableObject(await threadObject(key), (_instance, state) => {
       expect(JSON.stringify(state.storage.sql.exec('SELECT * FROM assistant_calls').toArray())).not.toContain(secret);
@@ -115,7 +117,7 @@ describe('the assistant\'s agent (A4)', () => {
     expect(contexts).toHaveLength(ASSISTANT_MAX_ROUNDS + 2);
     expect(JSON.stringify(contexts[ASSISTANT_MAX_ROUNDS]?.messages.at(-1))).toContain(`You have used all ${ASSISTANT_MAX_ROUNDS} rounds of tool calls`);
     expect(toolText(contexts.at(-1)).at(-1)).toBe(`No tool calls left: all ${ASSISTANT_MAX_ROUNDS} rounds are used. Answer from what you read.`);
-    expect(result).toEqual({ status: 'answered', text: 'Still looking.', rounds: ASSISTANT_MAX_ROUNDS, suggestions: [], changes: [], plugins: NO_PLUGINS });
+    expect(result).toEqual({ status: 'answered', text: 'Still looking.', rounds: ASSISTANT_MAX_ROUNDS, changes: [], plugins: NO_PLUGINS });
     expect(await thread.calls(maya.principalId)).toHaveLength(ASSISTANT_MAX_ROUNDS);
   });
 
@@ -162,7 +164,25 @@ describe('the assistant\'s agent (A4)', () => {
   it('fails with the model\'s error', async () => {
     const maya = await client();
     const { model } = scripted([() => { throw new Error('The provider is down'); }]);
-    expect((await answer(maya, model)).result).toEqual({ status: 'failed', reason: 'The provider is down', suggestions: [], changes: [], plugins: NO_PLUGINS });
+    expect((await answer(maya, model)).result).toEqual({ status: 'failed', reason: 'The provider is down', changes: [], plugins: NO_PLUGINS });
+  });
+
+  it('has no tool to change anything, or for plugins, when the app its person speaks through was not given that', async () => {
+    const maya = await client();
+    const { projectId } = await project(maya.principalId), oven = await workspace(projectId, 'oven');
+    const speaking = (capabilities: DeviceCapability[], way: McpWay) => createAssistantTools({
+      env, actor: { surface: 'mcp', deviceId: maya.deviceId }, principalId: maya.principalId, grant: { capabilities, scope: { kind: 'user' }, way }, ledger: { async recordCall() {} }, browser: new AssistantBrowser(),
+    });
+    const names = (tools: AssistantTools) => tools.definitions.map(({ name }) => name).filter((name) => /change|plugin/u.test(name));
+    expect(names(speaking(PROMPTING, { kind: 'agent', plugins: true }))).toEqual(['find_changes', 'make_change', 'find_plugin_tools', 'use_plugin_tool']);
+    const looking = speaking(['rpc.read', 'session.prompt'], { kind: 'agent', plugins: false });
+    expect(names(looking)).toEqual([]);
+    // It may ask, which takes the permission to write to agents: the assistant writes to none for it all the same.
+    expect(await looking.run(call('write', 'make_change', { tool: 'gitspace_workspace_prompt', arguments: { projectId, workspaceId: oven, text: 'Stop' }, why: 'You asked.' }))).toMatchObject({ isError: true });
+    expect(looking.changes).toEqual([]);
+    const told = assistantInstructions('mcp', undefined, false, looking.gives);
+    expect(told).toContain('You may only look');
+    expect(told).not.toMatch(/make_change|use_plugin_tool/u);
   });
   it('answers one question at a time in a thread', async () => {
     const maya = await client();

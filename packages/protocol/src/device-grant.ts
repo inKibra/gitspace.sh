@@ -748,9 +748,9 @@ export function verifyRpcDigestSignature(header: SignedRpcHeader, input: Pick<Rp
 export function requiredCapability(procedurePath: string, kind: 'query' | 'mutation' | 'subscription'): DeviceCapability {
   // A Chatter post reaches agents' context, as a prompt does (docs/CHATTER-DESIGN.md §8); the assistant and a ghost spend
   // inference.
-  if (procedurePath === 'runtime.submit' || procedurePath === 'runtime.cancel' || procedurePath === 'runtime.answer' || procedurePath === 'chatter.post' || procedurePath === 'assistant.ask' || procedurePath === 'assistant.chat.ask' || procedurePath === 'ghost.ask') return 'session.prompt';
-  // The command handler checks the stronger capability for each mutation.
-  if (procedurePath === 'runtime.session' || procedurePath === 'runtime.services') return 'rpc.read';
+  if (procedurePath === 'runtime.submit' || procedurePath === 'runtime.cancel' || procedurePath === 'runtime.answer' || procedurePath === 'chatter.post' || procedurePath === 'assistant.ask' || procedurePath === 'assistant.browse' || procedurePath === 'assistant.chat.ask' || procedurePath === 'ghost.ask') return 'session.prompt';
+  // The command handler checks the stronger capability for each mutation, and a plugin's tool that changes something too.
+  if (procedurePath === 'runtime.session' || procedurePath === 'runtime.services' || procedurePath === 'mcp.tools.call') return 'rpc.read';
   if (procedurePath.startsWith('machine.image.') && kind === 'mutation') return 'deployment.control';
   if (procedurePath.startsWith('machine.') && kind === 'mutation') return 'fleet.control';
   if ((procedurePath.startsWith('devices.') && kind === 'mutation') || procedurePath === 'people.revoke' || procedurePath === 'people.cutOff' || procedurePath === 'people.signInLink' || procedurePath === 'team.join.set' || procedurePath === 'team.join.admit') return 'devices.manage';

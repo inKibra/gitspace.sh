@@ -1,21 +1,26 @@
-// `assistant.ask` (map §4i, A11): the GitSpace assistant for an MCP client, as the person its device acts for. A status
-// question is answered from records with no agent; anything else goes to the agent, whose tools only read, run as the
-// asker, and whose suggested changes come back as calls the client may make itself. A thread string continues that
-// person's thread only. The team's model is faked at OpenAI's Responses API.
+// The GitSpace assistant for an app over MCP (map §4i, A11): `assistant.ask` as the person its device acts for, and
+// `assistant.wait`. A status question is answered from records with no agent; anything else goes to the agent, which runs
+// as the asker, makes the changes its connection may make, and goes on when the call that asked has ended. A thread
+// string continues that person's thread only. The team's model is faked at OpenAI's Responses API.
 import { env, runInDurableObject } from 'cloudflare:test';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { buildReadOnlyCatalog } from '@gitspace/mcp-server/catalog';
-import { STEP_UP_CONFIRM } from '@gitspace/protocol/confirmations';
 import { ASSISTANT_MAX_ROUNDS } from '../src/assistant-agent.js';
 import { assistantThread, assistantThreadId, type AssistantThreadKey } from '../src/assistant-thread.js';
-import { client, PROMPTING, project, rpc, teamModel, threadObject, toolResults, vault, type TestClient } from './assistant-fixtures.js';
+import { client, PROMPTING, project, rpc, teamModel, threadObject, toolResults, vault, workspace, type TestClient } from './assistant-fixtures.js';
+import { index, report, workspaces } from './board-fixtures.js';
 import { network } from './network.js';
 
+const PlaceSchema = z.object({ projectId: z.string(), workspaceId: z.string(), name: z.string(), url: z.string() });
 const AnswerSchema = z.object({
   status: z.literal('ok'),
-  value: z.object({ answer: z.string(), thread: z.string(), subject: z.object({ kind: z.string(), id: z.string() }).nullable(), suggestions: z.array(z.object({ tool: z.string(), arguments: z.record(z.string(), z.unknown()), why: z.string() })) }),
+  value: z.object({
+    thread: z.string(), state: z.string(), answer: z.string().nullable(), subject: z.object({ kind: z.string(), id: z.string() }).nullable(),
+    changes: z.array(z.object({ title: z.string(), state: z.string(), reason: z.string().nullable(), confirmUrl: z.string().nullable(), workspace: PlaceSchema.nullable() })),
+    agents: z.array(PlaceSchema.extend({ working: z.boolean(), state: z.string(), needsYou: z.boolean(), said: z.string().nullable() })),
+  }),
 });
 /** `question` asked through `assistant.ask` by `asker`, continuing `thread` when given. */
 async function ask(asker: TestClient, question: string, thread?: string) {
@@ -23,7 +28,6 @@ async function ask(asker: TestClient, question: string, thread?: string) {
   return AnswerSchema.parse(answered.body).value;
 }
 const mcpKey = (asker: TestClient, thread: string): AssistantThreadKey => ({ surface: 'mcp', principalId: asker.principalId, client: thread });
-const ledger = async (asker: TestClient, thread: string) => (await assistantThread(env, mcpKey(asker, thread))).calls(asker.principalId);
 
 describe('assistant.ask (A11)', () => {
   it('answers what is waiting, or a bare project name, from GitSpace\'s records with no agent request', async () => {
@@ -48,43 +52,42 @@ describe('assistant.ask (A11)', () => {
       () => ({ text: 'Still just that one.' }),
     ]);
     const first = await ask(maya, 'which projects do I lead and who else is on them?');
-    expect(first).toMatchObject({ answer: `You lead ${mine.name}.`, suggestions: [] });
+    expect(first).toMatchObject({ state: 'answered', answer: `You lead ${mine.name}.`, changes: [], agents: [] });
     expect(model.decisions).toBe(1);
     expect(model.agent).toHaveLength(3);
     expect(toolResults(model.agent[1] ?? '').join('')).toContain('gitspace_project_list');
     const listed = toolResults(model.agent[2] ?? '').at(-1) ?? '';
     expect(listed).toContain(mine.projectId);
     expect(listed).not.toContain(theirs.projectId);
-    // The thread keeps the calls (never the question) and the answer.
-    expect((await ledger(maya, first.thread)).map((call) => [call.tool, call.outcome])).toEqual([['find_tools', 'ok'], ['gitspace_project_list', 'ok']]);
     const again = await ask(maya, 'anyone else on it?', first.thread);
     expect(again).toMatchObject({ answer: 'Still just that one.', thread: first.thread });
     expect(model.agent.at(-1)).toContain(`You lead ${mine.name}.`);
-    await runInDurableObject(await threadObject(mcpKey(maya, first.thread)), (_instance, state) => {
-      for (const table of ['assistant_thread', 'assistant_calls', 'assistant_answers']) {
-        expect(JSON.stringify(state.storage.sql.exec(`SELECT * FROM ${table}`).toArray())).not.toContain('who else is on them');
-      }
-    });
   });
 
-  it('hands a suggested change to the client without making it; the client makes it itself through its own policy', async () => {
+  it('leaves a change that needs a passkey to its person, with the page where they confirm it', async () => {
     const maya = await client();
     const { projectId, name, revision } = await project(maya.principalId);
-    const archive = { projectId, expectedRevision: revision };
-    const model = await teamModel('other', [
-      () => ({ calls: [{ name: 'suggest_change', arguments: { tool: 'gitspace_project_archive', arguments: archive, why: 'It is finished.' } }] }),
-      () => ({ text: `I suggested archiving ${name}.` }),
+    await teamModel('other', [
+      () => ({ calls: [{ name: 'make_change', arguments: { tool: 'gitspace_project_archive', arguments: { projectId, expectedRevision: revision }, why: 'It is finished.' } }] }),
+      () => ({ text: `Confirm it to archive ${name}.` }),
     ]);
-    const answered = await ask(maya, `archive ${name}`);
-    expect(answered.suggestions).toEqual([{ tool: 'gitspace_project_archive', arguments: archive, why: 'It is finished.' }]);
-    expect(toolResults(model.agent[1] ?? '').join('')).toContain(`Kept for the asker to make themselves: Archive project ${name}. Nothing was changed`);
+    expect((await ask(maya, `archive ${name}`)).changes).toMatchObject([{ title: `Archive project ${name}`, state: 'confirm', confirmUrl: expect.stringContaining('/confirm') }]);
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'active' });
-    // Made by the client itself, the change waits on the person's passkey as any client's would.
-    const made = await rpc(maya, 'project.archive', archive);
-    expect(made).toMatchObject({ status: 403, body: { error: { code: STEP_UP_CONFIRM } } });
   });
 
-  it('finds the tool that makes an asked-for change and suggests it with arguments read from GitSpace, unprompted; the client makes it', async () => {
+  it('changes nothing for a connection that may only look', async () => {
+    const maya = await client(['rpc.read', 'session.prompt']);
+    const { projectId } = await project(maya.principalId), oven = await workspace(projectId, 'oven');
+    const model = await teamModel('other', [
+      () => ({ calls: [{ name: 'make_change', arguments: { tool: 'gitspace_workspace_rename', arguments: { workspaceId: oven, name: 'Ovens' }, why: 'You asked.' } }] }),
+      () => ({ text: 'I may not change that.' }),
+    ]);
+    expect((await ask(maya, 'rename oven to Ovens')).changes).toEqual([]);
+    expect(toolResults(model.agent[1] ?? '').at(-1)).toContain('There is no GitSpace tool gitspace_workspace_rename the asker may call');
+    expect((await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getWorkspace(oven))?.name).toBe('oven');
+  });
+
+  it('finds the tool that makes an asked-for change and makes it with arguments read from GitSpace', async () => {
     const maya = await client();
     const { projectId } = await project(maya.principalId);
     const workspaceId = `w-oven-${crypto.randomUUID()}`;
@@ -102,9 +105,9 @@ describe('assistant.ask (A11)', () => {
       },
       (body) => {
         const { placement } = ViewSchema.parse(JSON.parse(toolResults(body).at(-1) ?? ''));
-        return { calls: [{ name: 'suggest_change', arguments: { tool: found[0]?.name ?? '', arguments: { projectId, workspaceId, expectedGeneration: placement?.generation ?? 0 }, why: 'Its work is done.' } }] };
+        return { calls: [{ name: 'make_change', arguments: { tool: found[0]?.name ?? '', arguments: { projectId, workspaceId, expectedGeneration: placement?.generation ?? 0 }, why: 'Its work is done.' } }] };
       },
-      () => ({ text: 'I suggested archiving Oven check.' }),
+      () => ({ text: 'I archived Oven check.' }),
     ]);
     const answered = await ask(maya, 'archive the Oven check workspace');
     // Only tools that change something, never one the assistant may call; past the result limit a match comes without its
@@ -113,13 +116,9 @@ describe('assistant.ask (A11)', () => {
     expect(found[0]?.name).toBe('gitspace_workspace_archive');
     expect(found[0]?.inputSchema?.required).toEqual(expect.arrayContaining(['projectId', 'workspaceId', 'expectedGeneration']));
     expect(found.filter((entry) => readOnly.has(entry.name))).toEqual([]);
-    const archive = { projectId, spaceId: workspaceId, expectedGeneration: 0 };
-    expect(answered.suggestions).toEqual([{ tool: 'gitspace_workspace_archive', arguments: archive, why: 'Its work is done.' }]);
-    expect(toolResults(model.agent[3] ?? '').at(-1)).toContain('Kept for the asker to make themselves');
-    expect((await ledger(maya, answered.thread)).map((call) => [call.tool, call.outcome])).toEqual([['find_changes', 'ok'], ['gitspace_inspector_view', 'ok'], ['suggest_change', 'ok']]);
-    expect(await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId)).toMatchObject({ lifecycle: 'active' });
-    // Made by the client as suggested, a workspace with no placement is archived at generation 0.
-    expect(await rpc(maya, 'workspace.archive', archive)).toMatchObject({ status: 200, body: { status: 'ok', value: { kind: 'workspace.archive', workspaceId } } });
+    expect(answered.changes).toMatchObject([{ state: 'done', workspace: { projectId, workspaceId, name: 'Oven check' } }]);
+    expect(toolResults(model.agent[3] ?? '').at(-1)).toContain('Made: ');
+    expect(await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).visibleOperations()).toMatchObject([{ kind: 'workspace.archive', workspaceId }]);
   });
 
   it('refuses a denied tool and a tool that changes something, and changes nothing', async () => {
@@ -136,8 +135,7 @@ describe('assistant.ask (A11)', () => {
     expect(answered.answer).toBe('I cannot do that.');
     const results = toolResults(model.agent[1] ?? '');
     expect(results[0]).toContain('gitspace_audit_export is not available to the assistant: a bulk export.');
-    expect(results[1]).toBe('gitspace_project_archive changes something: use suggest_change.');
-    expect((await ledger(maya, answered.thread)).map((call) => [call.tool, call.outcome])).toEqual([['gitspace_audit_export', 'refused'], ['gitspace_project_archive', 'refused']]);
+    expect(results[1]).toBe('gitspace_project_archive changes something: use make_change.');
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'active' });
   });
 
@@ -150,7 +148,6 @@ describe('assistant.ask (A11)', () => {
     const answered = await ask(maya, 'dig through everything');
     expect(answered.answer).toBe('Here is what I found so far.');
     expect(model.agent).toHaveLength(ASSISTANT_MAX_ROUNDS + 1);
-    expect(await ledger(maya, answered.thread)).toHaveLength(ASSISTANT_MAX_ROUNDS);
   });
 
   it('reports why the agent could not finish without dumping unrelated Waiting on you items', async () => {
@@ -158,6 +155,7 @@ describe('assistant.ask (A11)', () => {
     await project(maya.principalId);
     await teamModel('other', [() => ({ fail: 500 })]);
     const answered = await ask(maya, 'what changed this week?');
+    expect(answered.state).toBe('failed');
     expect(answered.answer).toMatch(/^I could not finish: .+/u);
     expect(answered.answer).not.toContain('Waiting on you');
     expect(answered.answer).not.toContain('Nothing is waiting on you');
@@ -234,8 +232,7 @@ describe('assistant.ask (A11)', () => {
     expect(model.agent[1]).not.toContain('Maya\'s answer.');
     // Maya's thread object answers no one else.
     await runInDurableObject(await threadObject(mcpKey(maya, thread)), async (instance) => {
-      expect(() => instance.calls(theo.principalId)).toThrow('This assistant thread is someone else’s');
-      await expect(instance.answer({ principalId: theo.principalId, actor: { surface: 'mcp', deviceId: theo.deviceId }, surface: 'mcp', question: 'what did Maya ask?', brief: '', context: null })).rejects.toThrow('This assistant thread is someone else’s');
+      await expect(instance.threadWait(theo.principalId, 0)).rejects.toThrow('This assistant thread is someone else’s');
     });
   });
 
@@ -246,31 +243,60 @@ describe('assistant.ask (A11)', () => {
     expect(model).toEqual({ decisions: 0, agent: [] });
   });
 
-  it('gives a suggested prompt to a workspace\'s main conversation its task\'s request id and reference, whichever tool sends it, and refuses one to another conversation (A9)', async () => {
+  it('refuses a prompt to a conversation of a workspace other than its main one, whichever tool sends it (A9)', async () => {
     const maya = await client();
     const { projectId } = await project(maya.principalId);
-    const place = { projectId, workspaceId: 'w-slot-holds' }, text = 'Fix the slot-hold test';
+    const place = { projectId, workspaceId: 'w-slot-holds', conversationId: 'c-side' }, text = 'Fix the slot-hold test';
     const calls = [
       { tool: 'gitspace_runtime_session', arguments: { ...place, command: { type: 'prompt', text } } },
       { tool: 'gitspace_workspace_prompt', arguments: { ...place, requestId: 'made-up', text } },
     ];
     const model = await teamModel('other', [
-      () => ({ calls: calls.flatMap((call) => [
-        { name: 'suggest_change', arguments: { ...call, arguments: { ...call.arguments, conversationId: 'c-side' }, why: 'A side conversation.' } },
-        { name: 'suggest_change', arguments: { ...call, why: 'It fixes the test.' } },
-      ]) }),
-      () => ({ text: 'I suggested a prompt.' }),
+      () => ({ calls: calls.map((call) => ({ name: 'make_change', arguments: { ...call, why: 'A side conversation.' } })) }),
+      () => ({ text: 'I could not send it.' }),
     ]);
-    const answered = await rpc(maya, 'assistant.ask', { question: 'get the slot-hold test fixed', thread: 'fix-tests' });
-    const { suggestions } = z.object({ status: z.literal('ok'), value: z.object({ suggestions: z.array(z.object({ tool: z.string(), arguments: z.record(z.string(), z.unknown()), task: z.unknown() })) }) }).parse(answered.body).value;
+    expect((await ask(maya, 'get the slot-hold test fixed')).changes).toEqual([]);
     for (const { tool } of calls) expect(toolResults(model.agent[1] ?? '').join('')).toContain(`The assistant sends prompts to a workspace's main conversation only, whose outcome it reports: use ${tool} without conversationId.`);
-    const TaskSchema = z.object({ requestId: z.string().startsWith(`assistant:${await assistantThreadId(mcpKey(maya, 'fix-tests'))}:`) });
-    const [session, submit] = suggestions.map((suggestion) => TaskSchema.parse(suggestion.task).requestId);
-    expect(session).not.toBe(submit);
-    expect(suggestions).toEqual([
-      { tool: 'gitspace_runtime_session', arguments: { ...place, command: { type: 'prompt', text, requestId: session } }, task: { ...place, requestId: session } },
-      { tool: 'gitspace_workspace_prompt', arguments: { ...place, text, requestId: submit }, task: { ...place, requestId: submit } },
-    ]);
+  });
+
+  it('goes on with an answer after the call that asked for it has ended, and gives it to whoever waits', async () => {
+    const maya = await client();
+    await project(maya.principalId);
+    const slow = Promise.withResolvers<void>();
+    await teamModel('other', [() => ({ text: 'The rye is out.' })], () => slow.promise);
+    const key = mcpKey(maya, 'slow'), thread = await assistantThread(env, key), viewer = { principalId: maya.principalId, accountRole: 'member' } as const;
+    await thread.threadAsk(key, { id: crypto.randomUUID(), question: 'is the rye out?', place: null, deviceId: maya.deviceId, viewer, mcpThread: await assistantThreadId(key) });
+    expect(await thread.threadWait(maya.principalId, 0)).toMatchObject({ state: 'answering' });
+    const waiting = rpc(maya, 'assistant.wait', { thread: 'slow' });
+    slow.resolve();
+    expect(AnswerSchema.parse((await waiting).body).value).toMatchObject({ state: 'answered', answer: 'The rye is out.', agents: [] });
+  });
+
+  it('waits for the agent of a workspace it started, until that agent has finished', async () => {
+    const maya = await client();
+    const { projectId } = await project(maya.principalId, 'Crumb'), id = await workspaces(projectId, ['oven']);
+    await teamModel('other', [() => ({ text: 'An agent is on it.' })]);
+    const { thread } = await ask(maya, 'have somebody fix the oven');
+    // As a workspace it created with a prompt is kept: a runtime for one is not part of these tests.
+    await runInDurableObject(await threadObject(mcpKey(maya, thread)), (_instance, state) => {
+      const row = state.storage.sql.exec<{ body: ArrayBuffer }>('SELECT body FROM assistant_chat_entries').one();
+      const body = z.looseObject({}).parse(JSON.parse(new TextDecoder().decode(row.body)));
+      const made = { nonce: 'n', tool: 'workspace.create', argsJson: JSON.stringify({ prompt: 'Fix the oven' }), title: 'Create workspace', why: '', expiresAt: 0, state: 'done', reason: null, confirmUrl: null, workspace: { projectId, workspaceId: id('oven') } };
+      state.storage.sql.exec('UPDATE assistant_chat_entries SET body = ?', new TextEncoder().encode(JSON.stringify({ ...body, suggestions: [made] })));
+    });
+    await report(projectId, id('oven'), 'green');
+    const waiting = rpc(maya, 'assistant.wait', { thread });
+    // It holds: the wait on the board is there before the workspace changes.
+    await vi.waitFor(async () => expect(await runInDurableObject(index(), (_instance, state) => state.storage.sql.exec('SELECT id FROM board_waits WHERE answer_json IS NULL').toArray())).not.toEqual([]));
+    await report(projectId, id('oven'), 'blue');
+    const answered = AnswerSchema.parse((await waiting).body).value;
+    expect(answered).toMatchObject({ state: 'answered', answer: 'An agent is on it.', changes: [{ title: 'Create workspace', state: 'done', workspace: { workspaceId: id('oven'), name: 'oven' } }] });
+    expect(answered.agents).toMatchObject([{ workspaceId: id('oven'), name: 'oven', working: false }]);
+  });
+
+  it('waits for nothing in a thread that asked nothing', async () => {
+    const maya = await client();
+    expect((await rpc(maya, 'assistant.wait', { thread: 'never' })).body).toMatchObject({ status: 'error' });
   });
 
   it('asks a ghost only for a client that may spend inference', async () => {

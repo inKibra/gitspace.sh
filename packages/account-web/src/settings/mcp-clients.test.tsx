@@ -7,7 +7,10 @@ import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import type { McpAccessDraft, McpAccessValue } from '../mcp-access.js';
 import type { StepUp } from '../passkeys.js';
 import { McpClientsPage } from './mcp-clients.js';
-import { button, dialog, line, press, refused, switchOf, type, usePageTests } from './page-test-kit.js';
+import { button, dialog, line, offers, pick, picked, press, refused, switchOf, type, usePageTests } from './page-test-kit.js';
+
+const rpc = vi.hoisted(() => ({ connections: vi.fn(), assistant: vi.fn() }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { mcp: { connections: { list: rpc.connections }, assistant: { get: rpc.assistant } } } }));
 
 const stepUps = vi.hoisted(() => ({ passkeyAvailable: true, requested: new Array<StepUpAction>() }));
 vi.mock('../passkeys.js', () => ({
@@ -23,7 +26,9 @@ vi.mock('../passkeys.js', () => ({
 vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'maya', accountRole: 'member', owner: { principalId: 'sam', name: 'Sam' } }) }));
 
 const none: McpAccessValue = { revision: 3, endpoint: 'https://crumb.gitspace.sh/mcp', connections: [] };
-const client = (connectionId: string, label: string, extra: Partial<McpConnectionView> = {}): McpConnectionView => ({ connectionId, label, kind: 'token', clientId: null, active: true, deviceId: `d-${connectionId}`, scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], expiresAt: null, createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', oauth: null, ...extra });
+const client = (connectionId: string, label: string, extra: Partial<McpConnectionView> = {}): McpConnectionView => ({ connectionId, label, kind: 'token', clientId: null, active: true, deviceId: `d-${connectionId}`, scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], expiresAt: null, createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', oauth: null, way: null, ...extra });
+const plugin = (id: string, label: string, scope: 'personal' | 'team') => ({ id, label, scope, enabled: true, target: { kind: 'cloud' }, transport: { type: 'streamable-http' } });
+const EVERY_GROUP = { work: 'change', review: 'change', browser: 'change', automations: 'change', environment: 'change', machines: 'change', mail: 'change', people: 'change', settings: 'change' };
 const calls = { create: vi.fn<(draft: McpAccessDraft) => Promise<McpAccessValue>>(), regrant: vi.fn<(draft: McpAccessDraft) => Promise<McpAccessValue>>(), rotate: vi.fn<(id: string) => Promise<McpAccessValue>>(), disable: vi.fn<(id: string) => Promise<McpAccessValue>>(), status: vi.fn<() => Promise<McpAccessValue>>() };
 
 const { show } = usePageTests('/settings?page=mcp');
@@ -31,6 +36,8 @@ beforeEach(() => {
   for (const mock of Object.values(calls)) mock.mockReset();
   stepUps.passkeyAvailable = true;
   stepUps.requested = [];
+  rpc.connections.mockReset().mockResolvedValue({ status: 'ok', value: [plugin('p-linear', 'Linear', 'personal'), plugin('p-calendar', 'Google Calendar', 'team')] });
+  rpc.assistant.mockReset().mockResolvedValue({ status: 'ok', value: { kept: [] } });
 });
 async function open(value: McpAccessValue, may: { manage?: boolean; create?: boolean } = {}) {
   calls.status.mockResolvedValue(value);
@@ -44,35 +51,90 @@ async function startToken() {
   await press(button('Next'));
   await type(document.body.querySelector('input[placeholder="Studio screen"]'), 'Bench');
 }
+async function showStrong() {
+  await press(button('More, each with your passkey'));
+}
 
-it('changes what a client may do: less saves without a passkey and keeps its end; more asks for one', async () => {
+it('keeps what a connection from before the choice has unless it is changed; less saves without a passkey and keeps its end; more asks for one', async () => {
   const expiresAt = Date.now() + 7 * 86_400_000;
   const value = { ...none, connections: [client('c-1', 'Desk', { expiresAt })] };
   calls.regrant.mockResolvedValue(value);
   await open(value);
+  expect(document.body.querySelector('[data-item="c-1"]')?.textContent).toContain('Every tool it may use: Read, Write');
   await row('c-1');
   await press(button('Edit access…'));
-  await press(switchOf('Write'));
-  expect(stepUps.requested).toEqual([]);
+  expect(['Workspaces and agents', 'Settings and spending', 'Linear'].map(picked)).toEqual(['Look and change', 'Look and change', 'Off']);
+  expect(dialog()?.querySelector('[data-lacking]')?.textContent).toContain('Not allowed so far: Talk to agents and Fleet.');
   await press(button('Save'));
-  expect(calls.regrant).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: 'Desk', scope: { kind: 'user' }, capabilities: ['rpc.read'], stepUp: null }));
+  expect(stepUps.requested).toEqual([]);
+  expect(calls.regrant).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: 'Desk', scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], stepUp: null, way: { kind: 'tools', groups: EVERY_GROUP, plugins: {} } }));
   const kept = calls.regrant.mock.calls[0]?.[0].ttlMs ?? 0;
   expect(Date.now() + kept).toBeLessThanOrEqual(expiresAt);
   expect(Date.now() + kept).toBeGreaterThan(expiresAt - 5 * 60_000);
   await press(button('Edit access…'));
+  await press(button('Look only'));
+  await pick('Mail', 'Off');
+  await press(button('Save'));
+  expect(stepUps.requested).toEqual([]);
+  expect(calls.regrant).toHaveBeenLastCalledWith(expect.objectContaining({ capabilities: ['rpc.read'], way: { kind: 'tools', groups: { work: 'look', review: 'look', automations: 'look', environment: 'look', machines: 'look', people: 'look', settings: 'look' }, plugins: { 'p-linear': 'look', 'p-calendar': 'look' } } }));
+  await press(button('Edit access…'));
+  await showStrong();
   await press(switchOf('Device management'));
   expect(stepUps.requested).toEqual([{ purpose: 'mcp-client.slice', targets: [expect.any(String)] }]);
   await press(button('Give more, with passkey'));
   expect(calls.regrant).toHaveBeenLastCalledWith(expect.objectContaining({ capabilities: ['rpc.read', 'rpc.write', 'devices.manage'], inviteId: stepUps.requested[0]?.targets[0], stepUp: 'mcp-client.slice:passkey' }));
+  await press(button('Edit access…'));
+  await press(button('Allow it too'));
+  await press(button('Give more, with passkey'));
+  expect(calls.regrant).toHaveBeenLastCalledWith(expect.objectContaining({ capabilities: ['rpc.read', 'rpc.write', 'session.prompt', 'fleet.control'] }));
+});
+
+it('turns the cloud browser on or off only: looking at everything turns it off, and a saved “look” counts as off', async () => {
+  const value = { ...none, connections: [client('c-1', 'Desk', { capabilities: ['rpc.read', 'rpc.write', 'session.prompt'], way: { kind: 'tools', groups: { work: 'change', browser: 'look' }, plugins: {} } })] };
+  calls.regrant.mockResolvedValue(value);
+  await open(value);
+  expect(document.body.querySelector('[data-item="c-1"]')?.textContent).not.toContain('A cloud browser');
+  await row('c-1');
+  await press(button('Edit access…'));
+  expect(picked('A cloud browser')).toBe('Off');
+  expect((await offers('A cloud browser')).map((option) => option.textContent)).toEqual(['Off', 'On']);
+  await press([...document.body.querySelectorAll('[role="option"]')].find((option) => option.textContent === 'On'));
+  expect(picked('A cloud browser')).toBe('On');
+  await press(button('Look only'));
+  expect(picked('A cloud browser')).toBe('Off');
+  await pick('A cloud browser', 'On');
+  await press(button('Save'));
+  expect(calls.regrant).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ capabilities: ['rpc.read', 'rpc.write', 'session.prompt'], way: expect.objectContaining({ groups: expect.objectContaining({ work: 'look', browser: 'change' }) }) }));
+});
+
+it('says the way each client works in the list and its panel, and drops a plugin that is gone when it is saved', async () => {
+  const value = { ...none, connections: [
+    client('c-1', 'Claude', { capabilities: ['rpc.read', 'rpc.write', 'session.prompt', 'fleet.control'], way: { kind: 'agent', plugins: true } }),
+    client('c-2', 'Codex', { way: { kind: 'tools', groups: { work: 'look', review: 'change' }, plugins: { 'p-linear': 'change', 'p-gone': 'change' } }, scope: { kind: 'projects', projectIds: ['orchard-1', 'pantry-2'] }, capabilities: ['rpc.read', 'rpc.write', 'operator.decide'] }),
+  ], ceiling: sliceCeiling({ accountRole: 'owner', memberships: [{ projectId: 'orchard-1', projectName: 'Orchard', role: DEFAULT_PROJECT_ROLES.lead }, { projectId: 'pantry-2', projectName: 'Pantry', role: DEFAULT_PROJECT_ROLES.lead }] }) };
+  calls.regrant.mockResolvedValue(value);
+  await open(value);
+  expect(document.body.querySelector('[data-item="c-1"]')?.textContent).toContain('Through your personal agent, makes changes, uses your plugins');
+  expect(document.body.querySelector('[data-item="c-2"]')?.textContent).toContain('Straight to the tools: Workspaces and agents, Reviews and files');
+  await row('c-2');
+  const may = document.body.querySelector('section[aria-label="What it may do"]')?.textContent;
+  for (const said of ['Workspaces and agentsLook only', 'Reviews and filesLook and change', 'LinearLook and change', 'Decide as you']) expect(may).toContain(said);
+  await press(button('Edit access…'));
+  // A passkey permission it has is in sight without unfolding, and both its projects stay.
+  expect(switchOf('Decide as you')?.getAttribute('aria-checked')).toBe('true');
+  await press(button('Save'));
+  expect(calls.regrant).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scope: { kind: 'projects', projectIds: ['orchard-1', 'pantry-2'] }, capabilities: ['rpc.read', 'rpc.write', 'operator.decide'], stepUp: null, way: { kind: 'tools', groups: { work: 'look', review: 'change' }, plugins: { 'p-linear': 'change' } } }));
 });
 
 it('makes a token without a passkey for ordinary permissions, shows it once, and forgets it when closed', async () => {
   calls.create.mockResolvedValue({ ...none, connections: [client('c-2', 'Bench')], token: 'gsmcp_once', connectionId: 'c-2' });
   await open(none);
   await startToken();
+  await press(document.body.querySelector('[data-choice="agent"]'));
+  await press(switchOf('Use your plugins'));
   await press(button('Make token'));
   expect(stepUps.requested).toEqual([]);
-  expect(calls.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: 'Bench', scope: { kind: 'user' }, capabilities: ['rpc.read', 'session.prompt'], ttlMs: null, stepUp: null }));
+  expect(calls.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: 'Bench', scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write', 'session.prompt', 'fleet.control'], ttlMs: null, stepUp: null, way: { kind: 'agent', plugins: false } }));
   expect(dialog()?.textContent).toContain('gsmcp_once');
   await press(button('Done'));
   await row('c-2');
@@ -83,27 +145,34 @@ it('gives a Member only their projects and what their role there allows, each ot
   calls.create.mockResolvedValue(none);
   await open({ ...none, ceiling: sliceCeiling({ accountRole: 'member', memberships: [{ projectId: 'orchard-1', projectName: 'Orchard', role: DEFAULT_PROJECT_ROLES.designer }] }) });
   await startToken();
-  expect(dialog()?.textContent).toContain("Your team role (Member) can't grant the whole team: pick projects.");
-  expect(switchOf('Fleet')?.getAttribute('aria-disabled')).toBe('true');
+  expect(dialog()?.textContent).toContain("Your team role (Member) can't grant the whole team: pick projects");
+  expect(picked('Machines')).toBe('Look only');
   expect(dialog()?.textContent).toContain("Your team role (Member) can't grant fleet.control: only Owners and Admins can");
+  expect((await offers('Machines')).map((option) => option.textContent)).toEqual(['Off', 'Look only']);
+  await showStrong();
   expect(switchOf('Lifecycle control')?.getAttribute('aria-disabled')).toBe('true');
-  expect(switchOf('Read')?.getAttribute('aria-disabled')).not.toBe('true');
+  expect(switchOf('Decide as you')?.getAttribute('aria-disabled')).not.toBe('true');
   await press(button('Make token'));
-  expect(calls.create).toHaveBeenCalledWith(expect.objectContaining({ scope: { kind: 'project', projectId: 'orchard-1' }, capabilities: ['rpc.read', 'session.prompt'], ttlMs: 30 * 86_400_000 }));
+  expect(calls.create).toHaveBeenCalledWith(expect.objectContaining({
+    scope: { kind: 'project', projectId: 'orchard-1' }, capabilities: ['rpc.read', 'rpc.write', 'session.prompt'], ttlMs: 30 * 86_400_000,
+    way: { kind: 'tools', groups: { ...EVERY_GROUP, machines: 'look', people: 'look', settings: 'look' }, plugins: { 'p-linear': 'change', 'p-calendar': 'change' } },
+  }));
 });
 
 it('asks for a passkey for a powerful permission, or for the recovery key where there is no passkey', async () => {
   calls.create.mockResolvedValue({ ...none, token: 'gsmcp_once', connectionId: 'c-2' });
   await open(none);
   await startToken();
+  await showStrong();
   await press(switchOf('Device management'));
   const [action] = stepUps.requested;
   expect(action?.purpose).toBe('mcp-token.create');
   await press(button('Make token with passkey'));
-  expect(calls.create).toHaveBeenLastCalledWith(expect.objectContaining({ capabilities: ['rpc.read', 'session.prompt', 'devices.manage'], inviteId: action?.targets[0], stepUp: 'mcp-token.create:passkey' }));
+  expect(calls.create).toHaveBeenLastCalledWith(expect.objectContaining({ capabilities: ['rpc.read', 'rpc.write', 'session.prompt', 'fleet.control', 'devices.manage'], inviteId: action?.targets[0], stepUp: 'mcp-token.create:passkey' }));
   await press(button('Done') ?? button('Cancel'));
   stepUps.passkeyAvailable = false;
   await startToken();
+  await showStrong();
   await press(switchOf('Device management'));
   expect(button('Make token with passkey')?.disabled).toBe(true);
   await type(document.body.querySelector('input[placeholder="gsr_…"]'), 'gsr_answer');

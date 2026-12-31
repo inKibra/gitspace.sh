@@ -197,7 +197,7 @@ it('starts the bot’s new work on a machine it may use, as the bot, and puts it
 
 const signIn = (connectionId: string, label: string, kind: McpConnectionView['kind'], extra: Partial<McpConnectionView> = {}): McpConnectionView => ({
   connectionId, label, kind, clientId: kind === 'client-secret' ? `gsc_${connectionId}` : null, active: true, deviceId: `d-${connectionId}`, scope: { kind: 'project', projectId: 'crumb' },
-  capabilities: ['rpc.read'], expiresAt: Date.parse('2027-01-01T00:00:00Z'), createdAt: stamp, updatedAt: stamp, oauth: null, ...extra,
+  capabilities: ['rpc.read'], expiresAt: Date.parse('2027-01-01T00:00:00Z'), createdAt: stamp, updatedAt: stamp, oauth: null, way: null, ...extra,
 });
 const botCeiling = sliceCeiling({ accountRole: 'member', holder: 'Release bot', memberships: [{ projectId: 'crumb', projectName: 'Crumb', role: DEFAULT_PROJECT_ROLES.engineer }] });
 const status = (connections: McpConnectionView[], extra: { token?: string; connectionId?: string } = {}) => ({ revision: 4, endpoint: 'https://crumbco.gitspace.sh/mcp', connections, ceiling: botCeiling, ...extra });
@@ -246,4 +246,22 @@ it('rotates a client secret with a passkey naming the bot and the secret, and re
   expect(rpc.mcpAccess).toHaveBeenLastCalledWith({ operation: 'disable', bot: 'b-release', expectedRevision: 4, connectionId: 'ci' });
   expect(rpc.requestStepUp.mock.calls.length).toBe(asked);
   expect(document.body.textContent).toContain('No sign-ins yet');
+});
+
+it('edits a bot’s sign-in with the way it works, and offers no plugins, which are a person’s', async () => {
+  const connected = signIn('app', 'Claude Code', 'oauth', { capabilities: ['rpc.read', 'rpc.write', 'session.prompt'], way: { kind: 'agent', plugins: false } });
+  rpc.mcpAccess.mockResolvedValueOnce(status([connected]));
+  await open('passkeys');
+  await click(button('Edit access'));
+  const dialog = document.body.querySelector('[data-flow="mcp-edit"]');
+  expect(dialog?.textContent).toContain('Through Release bot’s personal agent');
+  expect(dialog?.textContent).not.toContain('plugins');
+  await click(dialog?.querySelector<HTMLElement>('[data-choice="tools"]'));
+  expect(dialog?.textContent).not.toContain('Your plugins');
+  rpc.mcpAccess.mockResolvedValueOnce(status([connected]));
+  await click(button('Save'));
+  expect(rpc.mcpAccess).toHaveBeenLastCalledWith({ operation: 'regrant', bot: 'b-release', expectedRevision: 4, connectionId: 'app', draft: expect.objectContaining({
+    capabilities: ['rpc.read', 'rpc.write', 'session.prompt'], stepUp: null,
+    way: { kind: 'tools', groups: { work: 'change', review: 'change', browser: 'change', automations: 'change', environment: 'change', machines: 'look', mail: 'change', people: 'look', settings: 'look' }, plugins: {} },
+  }) });
 });

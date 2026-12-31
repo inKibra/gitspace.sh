@@ -1,6 +1,6 @@
-// One question to the GitSpace assistant (map §2), from any surface: Slack (`slack-answers.ts`), MCP
-// (`account-assistant-rpc.ts`) or a person's own chat (`assistant-chat.ts`). The asker's thread or chat gives the question
-// its subject. A question that names a workspace or
+// One question to the GitSpace assistant (map §2), from any surface: Slack (`slack-answers.ts`), a person's own chat, or
+// an app over MCP (both `assistant-chat.ts`). The asker's thread or chat gives the question its subject. A question that
+// names a workspace or
 // project exactly picks it without a model (`assistant-subject.ts`); one that is only that name is answered with its
 // status and no model. Otherwise the team's Decisions service (the team's default inference profile, paid by the team's
 // accounts) reads what is asked: what is waiting on the asker, how one workspace or one project is going, or an
@@ -19,7 +19,7 @@ import type { AssistantActor } from './assistant-caller.js';
 import { FixedAnswer, MARKDOWN_FORMAT, SLACK_FORMAT, type AnswerFormat, type Waiting } from './assistant-fixed.js';
 import { defaultSubject, exactSubject, offered, subjectProject, type AssistantSubject, type SubjectContext } from './assistant-subject.js';
 import { assistantThread, type AssistantThreadKey } from './assistant-thread.js';
-import type { AssistantAgentRequest, AssistantAgentResult, AssistantMade, AssistantSuggested } from './assistant-agent.js';
+import type { AssistantAgentRequest, AssistantAgentResult, AssistantMade } from './assistant-agent.js';
 import { profileDecider, type DigestDecide } from './chatter-digest.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
@@ -62,11 +62,11 @@ export interface AssistantQuestion {
   /** Optional progressive status callback fired before a slower LLM agent run when quick subject status is already known. */
   onProgress?: (statusText: string) => Promise<void>;
 }
-/** The answer as the surface shows it, what the thread is now about and its name, the changes the agent suggested (MCP)
- * or made (elsewhere), and the id the thread keeps the answer under (Share posts it). `privateText`, when set on a public
- * channel mention, is sent ephemerally to the asker first before `text` is posted publicly in the thread. `pluginsAlone`:
- * so are the changes its plugins made, since they come from the asker's own. */
-export interface AssistantReply { text: string; privateText?: string | null; pluginsAlone?: boolean; subject: AssistantSubject | null; subjectName: string | null; suggestions: AssistantSuggested[]; changes: AssistantMade[]; answerId: string }
+/** The answer as the surface shows it, what the thread is now about and its name, the changes the agent made, and the id
+ * the thread keeps the answer under (Share posts it). `privateText`, when set on a public channel mention, is sent
+ * ephemerally to the asker first before `text` is posted publicly in the thread. `pluginsAlone`: so are the changes its
+ * plugins made, since they come from the asker's own. */
+export interface AssistantReply { text: string; privateText?: string | null; pluginsAlone?: boolean; subject: AssistantSubject | null; subjectName: string | null; changes: AssistantMade[]; answerId: string }
 /** What the asker sees, read once per question: their live projects and workspaces, status rows, the open items
  * addressed to them and their Needs-you rows. */
 interface Records {
@@ -102,9 +102,9 @@ export async function answerQuestion(env: Env, asked: Omit<AssistantQuestion, 'k
   const classified = await classify(env, records, viewer, format, asked.question.slice(0, QUESTION_CHARACTERS), { thread: talk.subject, channelProject: asked.channelProject, publicChannel: asked.publicChannel === true, agent: asked.agent });
   let reply: Omit<AssistantReply, 'answerId' | 'subjectName'> & { failed: boolean };
   if (classified.kind === 'fixed') {
-    reply = { text: classified.text, ...(classified.privateText ? { privateText: classified.privateText } : {}), subject: classified.subject, suggestions: [], changes: [], failed: false };
+    reply = { text: classified.text, ...(classified.privateText ? { privateText: classified.privateText } : {}), subject: classified.subject, changes: [], failed: false };
   } else if (!asked.agent) {
-    reply = { text: `I answer questions about what is waiting on you and the projects and workspaces you can see in GitSpace; I change nothing. Open ${format.link(env.ACCOUNT_URL, 'GitSpace')} for anything else.`, subject: classified.subject, suggestions: [], changes: [], failed: false };
+    reply = { text: `I answer questions about what is waiting on you and the projects and workspaces you can see in GitSpace; I change nothing. Open ${format.link(env.ACCOUNT_URL, 'GitSpace')} for anything else.`, subject: classified.subject, changes: [], failed: false };
   } else {
     if (classified.fastStatus && asked.onProgress) {
       await asked.onProgress(classified.fastStatus).catch(() => undefined);
@@ -122,7 +122,7 @@ export async function answerQuestion(env: Env, asked: Omit<AssistantQuestion, 'k
     reply = {
       text: alone ? `I sent the answer to you alone, above: it comes from your own ${used.filter(({ own }) => own).map(({ label }) => label).join(' and ')}. Tell me to share it here if everybody may see it.` : text,
       ...(alone ? { privateText: text.replace(/<\/?private>/giu, '') } : {}), pluginsAlone: alone,
-      subject: classified.subject, suggestions: ran.suggestions, changes: ran.changes, failed: ran.status === 'failed',
+      subject: classified.subject, changes: ran.changes, failed: ran.status === 'failed',
     };
   }
   const { subject } = reply;
@@ -131,12 +131,12 @@ export async function answerQuestion(env: Env, asked: Omit<AssistantQuestion, 'k
   return { ...reply, subjectName };
 }
 
-/** Answers `asked` in its Slack or MCP thread, which keeps the subject and the answer. */
+/** Answers `asked` in its Slack thread, which keeps the subject and the answer. */
 export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<AssistantReply> {
   const { key, viewer } = asked;
   const thread = await acrossRelease(async () => (await assistantThread(env, key)).open(key));
   const { failed: _failed, ...reply } = await answerQuestion(env, asked, {
-    format: key.surface === 'slack' ? SLACK_FORMAT : MARKDOWN_FORMAT, subject: thread.subject, lastAnswer: thread.lastAnswer, open: null, said: null,
+    format: SLACK_FORMAT, subject: thread.subject, lastAnswer: thread.lastAnswer, open: null, said: null,
     answer: (request) => acrossRelease(async () => (await assistantThread(env, key)).answer(request)),
   });
   const answerId = await acrossRelease(async () => {

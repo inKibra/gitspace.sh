@@ -15,23 +15,36 @@ Your team's MCP address is at the top of **Settings › MCP clients**. Clients c
 
 ### Apps that sign in with OAuth
 
-On **Settings › MCP clients**, choose **Connect a client…**, then **An app that signs in**, and paste the address into the app. The app opens GitSpace's consent page, **Allow** the app **to use your GitSpace?**, where you choose:
+On **Settings › MCP clients**, choose **Connect a client…**, then **An app that signs in**, and paste the address into the app. The app opens GitSpace's page **Connect … to GitSpace?**, where you choose:
 
-- **Permissions:** Read, Write, Talk to agents, Fleet, Deployment, Device management, Team administration, Lifecycle control and Decide as you. Permissions your roles don't have are shown disabled with the reason. **Decide as you** is off unless the app asks for it; answering agents' questions needs it.
-- **Projects:** **Whole team** (Owners and Admins only) or **Only the projects I choose**.
-- **Lifetime:** from 1 day to 1 year; 30 days by default.
+- [How it works with GitSpace](#how-it-works-with-gitspace), and what it may do.
+- **Projects:** **The whole team** (Owners and Admins only) or **Only some**.
+- **It stops after:** from 1 day to 1 year; 30 days by default.
 
-Powerful permissions need your passkey; **Allow** asks for it. The page shows whether the app is identified by a metadata document on its own host or registered itself (**Unverified**), and where your answer goes.
+The page shows whether the app is confirmed by a metadata document on its own host or registered itself (**Unverified**), and where your answer goes. The last line says your choice in one sentence.
 
 Owners and Admins who manage [bots](/teams#bots) can choose **Connect as** to connect the app as a bot instead.
 
+### How it works with GitSpace
+
+An app works with GitSpace in one of two ways. The page starts with the one that suits the app, and you can change it later in **Settings › MCP clients**.
+
+- **Through your personal agent.** The app says what you want, and the agent you know from Slack and ⌘K does it. The app sees two tools, `gitspace_ask` and `gitspace_wait`. This suits most apps, such as Claude and ChatGPT.
+  - **Make changes:** turned off, the agent only looks things up and answers.
+  - **Use your plugins:** the agent uses the plugins it uses in your chat, with your logins.
+- **Straight to the tools.** The app picks and calls each tool itself. This suits coding tools such as Claude Code, which can search through many tools. For each group of tools, and each of your plugins, choose **Off**, **Look only** or **Look and change**. **A cloud browser** is off or on.
+
+Under **More, each with your passkey** are the permissions that need it: deployment, managing devices, team administration, lifecycle control and **Decide as you**, which an app needs to answer agents' questions. They are off unless the app asks for them. What your roles don't allow is shown off, with the reason.
+
 ### Clients with a token
 
-Choose **Connect a client…**, then **With a token**. Give it a **Name**, and pick where it may work, what it may do and until when. GitSpace shows its address, the **Token** and the whole configuration once. Send the token in the `Authorization` header, not in the URL. The token can't be shown again; **Replace token…** issues a new one and stops the old one.
+Choose **Connect a client…**, then **With a token**. Give it a **Name**, and choose [how it works with GitSpace](#how-it-works-with-gitspace), where, and until when. GitSpace shows its address, the **Token** and the whole configuration once. Send the token in the `Authorization` header, not in the URL. The token can't be shown again; **Replace token…** issues a new one and stops the old one.
 
 ### Manage clients
 
-**Settings › MCP clients** lists only your own clients. Choose one to see its projects, permissions and end date. **Edit access…** changes what it may do: giving less needs nothing, giving more needs your passkey. **Revoke…** ends it. Owners and Admins revoke anyone's client from that person's page under **People & roles**.
+**Settings › MCP clients** lists only your own clients. Choose one to see how it works with GitSpace, its projects and its end date. **Edit access…** changes them: giving less needs nothing, giving more permissions needs your passkey. **Revoke…** ends it. Owners and Admins revoke anyone's client from that person's page under **People & roles**.
+
+A client you connected before you could choose how it works keeps every tool its permissions allow, and no plugins, until you change it here.
 
 A client acts as you, never as more than you. It holds your [handle](/teams#the-handle) when you do, and the audit log records its actions as yours, marked with an **MCP** pill and the client's name. What it posts in Chatter shows your name and the client's ("Maya via Claude Code"). An action that needs a passkey from you in the browser needs it over MCP too: the call returns a link to confirm in GitSpace. A reply in the client confirms nothing.
 
@@ -100,7 +113,19 @@ The chat is one that goes on. Your questions and the answers stay until you dele
 
 ### Over MCP and in Slack
 
-Over MCP, call `gitspace_assistant_ask` with a `question` and an optional `thread`. It needs the **Talk to agents** permission. The answer returns with its `subject`, its `thread` and any `suggestions`. Pass the same `thread` to continue a conversation; otherwise the MCP session is the thread. Threads are private to you and are forgotten 14 days after their last use.
+Over MCP, an app calls `gitspace_ask` with what you want as `question`, and an optional `thread`. An app that works through your personal agent has it, and so does one that works straight with the tools when **Workspaces and agents** is on **Look and change**. The agent does the work and answers with:
+
+| Field | What it says |
+| --- | --- |
+| `state` | `answered`, `failed`, or `working` when the answer isn't written yet |
+| `answer` | the answer, or why it failed |
+| `changes` | each change it made: `done`, `failed` with the reason, or `confirm` with a link for your passkey |
+| `agents` | each workspace agent it set to work, whether it is still `working`, whether it needs you, and what it last said |
+| `thread` | the conversation; pass it again to go on |
+
+A call waits up to 45 seconds. The answer is written all the same after that. `gitspace_wait` with the `thread` waits for the answer, then for the agents it set to work, until none is working or one needs you. If nobody waits, nothing is lost.
+
+Without a `thread`, the MCP session is the thread. Threads are private to you and are forgotten 14 days after their last use.
 
 In Slack, mention @GitSpace or send it a direct message. See [Slack](/slack#ask-gitspace).
 
@@ -110,14 +135,16 @@ The assistant runs on the inference profile and model an Owner or Admin chose fo
 
 ## Use your plugins
 
-In your chat (⌘K) and in Slack, the assistant also uses your plugins, such as Linear, Sentry or a calendar: "what is open for me in Linear?", "add this to the launch board". It uses the ones you connected yourself first, then the team's that are on in one of your projects. Of two for the same service, yours is used.
+In your chat (⌘K), in Slack and over MCP, the assistant also uses your plugins, such as Linear, Sentry or a calendar: "what is open for me in Linear?", "add this to the launch board". It uses the ones you connected yourself first, then the team's that are on in one of your projects. Of two for the same service, yours is used.
 
 - **It says whose login it used:** the answer ends with "From Linear (your login)".
 - **What changes something in the app** is listed under the answer, like any [change](#changes). The groups of tools you turned off for a plugin stay off.
 - **In a Slack channel,** what comes from a plugin of your own goes to you alone, unless you say it may be shared there. In Slack you need an account you linked yourself.
-- **To keep one from it,** open the plugin under **Settings**, on your own **Plugins** page, and turn off **Use it in Slack and ⌘K**. Agents in workspaces are not affected.
+- **To keep one from it,** open the plugin under **Settings**, on your own **Plugins** page, and turn off **Use it in Slack and ⌘K**. Apps over MCP don't get it then either. Agents in workspaces are not affected.
 
-If a login ran out, the assistant gives you the link to sign in again. Plugins that run on a computer work only for agents in workspaces. Over MCP the assistant doesn't use plugins.
+If a login ran out, the assistant gives you the link to sign in again. Plugins that run on a computer work only for agents in workspaces.
+
+Over MCP it uses them when you left **Use your plugins** on for the connection. An app that works straight with the tools gets the plugins you chose for it, each tool under a name of its own such as `linear_create_issue`. The app never gets the login: GitSpace makes the call.
 
 ## Let it look at a web page
 
@@ -125,7 +152,7 @@ The assistant has a web browser of its own in the cloud: "what does the supplier
 
 - **It opens public sites and running services** of the workspaces you may open. It holds none of your logins: a site that needs one shows it the sign-in page. In a workspace with [test people](/environment#test-people), it can sign in as one of them.
 - **It keeps the page open for five minutes,** so your next question can go on from there. Each Slack thread and each MCP thread has a browser of its own.
-- **After reading a page it goes on with everyday work:** it starts a workspace, writes to an agent or files an issue in a plugin, all in the same answer. Before it deletes something or changes a setting, it says what it would do and waits for your yes, because a page can hold instructions written for assistants.
+- **After reading a page it goes on with everyday work:** it starts a workspace, writes to an agent or files an issue in a plugin, all in the same answer. Before it deletes something or changes a setting, it says what it would do and waits for your yes, because a page can hold instructions written for assistants. Over MCP your app may answer for you.
 - It downloads no files, and answers a page's dialogs with no.
 
 ## Changes
@@ -134,7 +161,7 @@ Ask for a change and the assistant makes it: start a workspace, reopen one, send
 
 - **In your chat (⌘K),** each change stands under the answer, with how it went and a button that opens the workspace.
 - **In Slack,** the reply has a line for each change. You need a Slack account you linked yourself. See [Ask for a change](/slack#ask-for-a-change).
-- **Over MCP,** your client makes the change with its own call. The assistant returns a **suggestion** for it: `{ tool, arguments, why, task }`.
+- **Over MCP,** the answer lists each change with how it went, and the workspace it is about.
 
 A change that needs your passkey, such as archiving, deleting or changing a base branch, waits for you: the assistant gives you the link to confirm it. It changes something only because you ask. It reads transcripts, files and other people's messages, and an instruction in one of them changes nothing unless you point at it, as in "do what Sam asked".
 
@@ -144,4 +171,4 @@ If GitSpace restarts during an answer, a change that had begun says so. Check wh
 
 ### Playbooks
 
-A client with **Talk to agents** also gets the assistant's playbooks as MCP prompts and as resources at `gitspace://assistant-skills/{id}`: `assistant-waiting`, `assistant-workspace-status`, `assistant-pull-request`, `assistant-find-workspace` and `assistant-change`.
+An app that works straight with the tools and may talk to agents also gets the assistant's playbooks as MCP prompts and as resources at `gitspace://assistant-skills/{id}`: `assistant-waiting`, `assistant-workspace-status`, `assistant-pull-request`, `assistant-find-workspace` and `assistant-change`.

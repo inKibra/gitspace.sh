@@ -609,7 +609,7 @@ resources a turn uses.
     is opened beside (whose one project becomes the default subject), shows "is thinking…" while it is answered, and
     is titled with what it is about. Off, or without the scope, direct messages are answered as above.
   - **Scopes.** Settings › Slack lists what each scope is for. The same assistant answers MCP clients as
-    `gitspace_assistant_ask`. People's own Slack connections are separate.
+    `gitspace_ask`. People's own Slack connections are separate.
 - **Personal machines** use the member's own SSH key and GitHub setup, never the team key. A secret reaches one only
   when its owner may use that secret too, whoever the run or connection is for, and nobody else's own value ever does.
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { deviceCapabilitySchema, signedDeviceInviteSchema } from './device-grant.js';
 import { sliceCeilingSchema } from './mcp-slice.js';
+import { mcpWaySchema } from './mcp-way.js';
 
 /**
  * OAuth for the account's `/mcp` (docs/GITSPACE-MCP-CAPABILITY-MATRIX.md, "OAuth"): the consent page and its API.
@@ -55,11 +56,11 @@ export const mcpOAuthConsentViewSchema = z.object({
 export type McpOAuthConsentView = z.infer<typeof mcpOAuthConsentViewSchema>;
 
 export const mcpOAuthConsentViewRequestSchema = z.object({ userId: z.string().min(1), requestId: z.string().min(1).max(64) }).strict();
-/** Allow carries the client invitation this browser signed: the permissions, scope and lifetime the person chose. With
- * `principalId` the client connects as that bot: the invitation's issuer is `principal`, naming the bot, with this
- * browser as its signer. */
+/** Allow carries the client invitation this browser signed: the permissions, scope and lifetime the person chose, and
+ * `way`, how the client works with GitSpace. With `principalId` the client connects as that bot: the invitation's issuer
+ * is `principal`, naming the bot, with this browser as its signer. */
 export const mcpOAuthConsentDecisionSchema = z.discriminatedUnion('decision', [
-  mcpOAuthConsentViewRequestSchema.extend({ decision: z.literal('allow'), invite: signedDeviceInviteSchema, principalId: z.string().min(1).max(128).optional() }).strict(),
+  mcpOAuthConsentViewRequestSchema.extend({ decision: z.literal('allow'), invite: signedDeviceInviteSchema, principalId: z.string().min(1).max(128).optional(), way: mcpWaySchema.optional() }).strict(),
   mcpOAuthConsentViewRequestSchema.extend({ decision: z.literal('deny') }).strict(),
 ]);
 export type McpOAuthConsentDecision = z.infer<typeof mcpOAuthConsentDecisionSchema>;
