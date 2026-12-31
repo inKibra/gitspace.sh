@@ -125,6 +125,27 @@ test('your Chrome’s popup lists the account’s active workspaces: those of pr
   });
 });
 
+test('a group’s test people: a Chrome with the workspace’s group hears whom it can use the app as and where that is; no other group is told', async () => {
+  const shop = await project('Shop', ['Checkout']), checkout = shop.id('Checkout');
+  await runInDurableObject(env.RELAY.getByName(env.RELAY_NAME), async (relay: UserRelayDO) => {
+    const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${shop.projectId}`);
+    const root = await keys();
+    const browser = await chrome(relay, root, '192.0.2.74', { addTab: true }, () => ({ url: 'https://news.example/', title: 'News' }));
+    expect(browser.ready).toMatchObject({ testPeople: true });
+    await approve(relay, shop.projectId, browser);
+    workspacesMakeGroups(root);
+    const added = await signed(browser, { op: 'add', projectId: shop.projectId, workspaceId: checkout, targetId: 'your-tab' });
+    const ask = async () => signed(browser, { op: 'people', groupId: added.value?.groupId });
+    expect(await ask()).toEqual({ status: 200, value: { people: [], hosts: [], google: null } });
+
+    await authority.changeTestPeople({ kind: 'add', name: 'Maya', role: 'Admin' }, env.ACCOUNT_ID);
+    for (const [pattern, app] of [['staging.shop.example', true], ['docs.example', false]] as const) await authority.putSite({ pattern, level: 'read', app, by: env.ACCOUNT_ID, allowed: true });
+    // An install that receives no mail gives them addresses that never exist.
+    expect(await ask()).toEqual({ status: 200, value: { people: [{ id: 'maya', name: 'Maya', role: 'Admin', email: `maya@${checkout}.example`, unread: 0 }], hosts: ['staging.shop.example'], google: `${new URL(env.ACCOUNT_URL).origin}/pretend-google/${checkout}` } });
+    expect(await signed(browser, { op: 'people', groupId: crypto.randomUUID() })).toMatchObject({ status: 404, error: { code: 'WORKSPACE_UNKNOWN' } });
+  });
+});
+
 test('adding a tab: the workspace makes or renews its group on this Chrome and the tab joins it as if you dragged it in; refused for a project that has not approved this Chrome or a workspace that is not active', async () => {
   const shop = await project('Shop', ['Checkout'], ['Old sale']);
   const core = await project('Acme core', ['Workflow schedules']);

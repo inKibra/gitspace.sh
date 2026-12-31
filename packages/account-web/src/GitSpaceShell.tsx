@@ -1019,11 +1019,12 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const part = useContext(LinePartContext);
   // The address bar's own requests: a capture (`?capture=<id>`, the extension's "Open in GitSpace") opens the Browser tab,
   // which plays it; one naming the Environment panel (`?panel=environment`, an MCP client's link to an approval waiting
-  // there) opens its Environment tab.
+  // there) opens its Environment tab, and one naming its mail (`?panel=mail`, the extension's link to a test person's)
+  // its Mail tab.
   const onScreen = usePaneActive();
   const root = usePaneRoot();
   const link = usePaneLink();
-  const linkedPanel = link?.get('panel'), linkedSection = link?.has('capture') ? 'browser' : linkedPanel === 'environment' || linkedPanel === 'review' ? linkedPanel : undefined;
+  const linkedPanel = link?.get('panel'), linkedSection = link?.has('capture') ? 'browser' : linkedPanel === 'environment' || linkedPanel === 'review' || linkedPanel === 'mail' ? linkedPanel : undefined;
   // A window of one thing's own (`?show=`, the viewer's "Open in its own window"): the viewer covers it from the start.
   const [shownAlone] = useState(() => requestFromShowParam(link?.get(SHOW_PARAM) ?? null));
   const [inspectorOpen, setInspectorOpen] = useState(shownAlone !== null || linkedSection !== undefined || defaultInspectorOpen);

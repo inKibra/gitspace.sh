@@ -1004,8 +1004,8 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       // you hold (`held`) and each agent's tab (`targetId`) too; `comments`: the in-page comment tool's requests
       // (`BROWSER_COMMENT_PATH`); `powers`: this relay takes `everything` requests and sends `everything` notices;
       // `captureTracks`: a capture's steps, layout and comments tracks and its name; `addTab`: the popup's workspace
-      // requests (`BROWSER_WORKSPACES_PATH`).
-      socket.send(JSON.stringify({ ready: true, protocol: BROWSER_EXTENSION_PROTOCOL, groupActivity: true, takeover: true, comments: true, powers: true, captureTracks: true, addTab: true }));
+      // requests (`BROWSER_WORKSPACES_PATH`); `testPeople`: whom a group's app can be used as among them (`people`).
+      socket.send(JSON.stringify({ ready: true, protocol: BROWSER_EXTENSION_PROTOCOL, groupActivity: true, takeover: true, comments: true, powers: true, captureTracks: true, addTab: true, testPeople: true }));
       this.ctx.waitUntil(this.retryRevocations(state.pairingId));
       this.ctx.waitUntil(this.shareLinks.online(state.pairingId).catch((error: unknown) => console.warn(JSON.stringify({ event: 'browser_share_online_failed', pairingId: state.pairingId, error: String(error) }))));
       this.ctx.waitUntil(this.watches.online(state.pairingId).catch((error: unknown) => console.warn(JSON.stringify({ event: 'browser_watch_online_failed', pairingId: state.pairingId, error: String(error) }))));
@@ -1494,8 +1494,9 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
    * `BROWSER_WORKSPACE_CHOICES`: those of the projects that approved this Chrome first, the one whose group here was used
    * last first, then the most recently changed; then those of the other projects. `add`: the workspace makes or renews
    * its group on this Chrome, and the tab joins it as if you dragged it in; refused outside those workspaces, and where
-   * the project has not approved this Chrome. */
-  async workspaceRequest(request: BrowserSignedRequest, body: unknown): Promise<{ ok: true; value: Record<string, unknown> } | BrowserRequestFailure> {
+   * the project has not approved this Chrome. `people` is answered with the workspace of that group on this Chrome
+   * (`peopleOf`), for whose test people the route answers (`groupPeople`). */
+  async workspaceRequest(request: BrowserSignedRequest, body: unknown): Promise<{ ok: true; value: { workspaces: RuntimeBrowserWorkspaceChoice[] } | { groupId: string } | { peopleOf: { projectId: string; workspaceId: string } } } | BrowserRequestFailure> {
     const signer = await browserRequestSigner(this.ctx.storage, pairingId => this.signingKey(pairingId), 'workspace', request);
     if (!signer.ok) return signer;
     const parsed = RuntimeBrowserWorkspaceChromeRequestSchema.safeParse(body);
@@ -1520,7 +1521,8 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       const listed = workspaces.filter(workspace => reachable.has(workspace.projectId)).toSorted((left, right) => Number(approved.has(right.projectId)) - Number(approved.has(left.projectId)) || lastUsed(right) - lastUsed(left) || Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
       return { ok: true, value: { workspaces: listed.slice(0, BROWSER_WORKSPACE_CHOICES).map(workspace => ({ projectId: workspace.projectId, project: projects.get(workspace.projectId) ?? '', workspaceId: workspace.id, name: workspace.name, approved: approved.has(workspace.projectId) }) satisfies RuntimeBrowserWorkspaceChoice) } };
     }
-    const workspace = workspaces.find(item => item.id === input.workspaceId && item.projectId === input.projectId);
+    const asked = input.op === 'people' ? groups.find(({ groupId }) => groupId === input.groupId) : input;
+    const workspace = asked && workspaces.find(item => item.id === asked.workspaceId && item.projectId === asked.projectId);
     if (!workspace) return { ok: false, status: 404, code: 'WORKSPACE_UNKNOWN', message: 'That is not an active workspace of this team' };
     if (!reachable.has(workspace.projectId)) {
       const name = owner?.name.slice(0, 128) || 'Someone';
@@ -1529,6 +1531,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
         : `This Chrome is ${name}’s, used only in the projects ${name} is in, and that workspace’s project is not one of them` };
     }
     if (!approved.has(workspace.projectId)) return { ok: false, status: 403, code: 'WORKSPACE_CHROME_UNAPPROVED', message: `This Chrome isn't approved in ${projects.get(workspace.projectId)}: approve it in GitSpace, Settings › Browsers` };
+    if (input.op === 'people') return { ok: true, value: { peopleOf: { projectId: workspace.projectId, workspaceId: workspace.id } } };
     try {
       const groupId = await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${workspace.id}`).browserTabGroup({ projectId: workspace.projectId, workspaceId: workspace.id }, pairingId);
       await this.request(pairingId, { operation: 'adoptTab', groupId, targetId: input.targetId });

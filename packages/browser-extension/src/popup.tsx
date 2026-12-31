@@ -18,6 +18,7 @@ import { IconProvider } from '@/lib/icon-context';
 import { ShapeProvider } from '@/lib/shape-context';
 import { SizeProvider } from '@/lib/size-context';
 import { untitledIcons } from '../../ui/src/icons.js';
+import type { PeopleView } from './people.js';
 import type { RunLogEntry } from './runs.js';
 import { SHARE_EXPIRIES_MINUTES } from './share.js';
 
@@ -25,8 +26,9 @@ type Connection = 'connected' | 'connecting' | 'off' | 'update' | 'unpaired';
 /** What an agent is doing on a group now: who (`main`) and, in a few words, what. */
 type Acting = { agent: string; doing: string };
 /** A workspace group using this Chrome; `held`: you hold one of its tabs (take over), whatever its agent does;
- * `everything`: until when its agent has Everything (null while it has not) and whether you can allow it here. */
-type Group = { groupId: string; name: string; color: string; project: string | null; tabs: number; acting: Acting | null; held: boolean; everything: { until: string | null; available: boolean } };
+ * `everything`: until when its agent has Everything (null while it has not) and whether you can allow it here; `as`: whom
+ * you use its app as, and could. */
+type Group = { groupId: string; name: string; color: string; project: string | null; tabs: number; acting: Acting | null; held: boolean; everything: { until: string | null; available: boolean }; as: PeopleView };
 type Recording = { captureId: string; title: string; track: 'video' | 'frames'; startedAt: number; saving: boolean };
 /** What the service worker's `popupState` answers. `chrome` (this Chrome's name), `pairedAt` (when you paired it) and
  * `projects` (those that approved it) are null until the account said; `pairedAt` stays null for a Chrome paired before
@@ -44,7 +46,8 @@ type Choice = { projectId: string; project: string; workspaceId: string; name: s
 type PopupRequest = { popupState: true } | { setEnabled: { enabled: boolean; minutes?: number } } | { stopGroup: string } | { focusGroup: string }
   | { ungroupTab: number } | { startCapture: number } | { stopCapture: string } | { shareCreate: { tabId: number; comment: boolean; expiresInMinutes: number } }
   | { shareRevoke: { shareId: string } } | { openAccount: true } | { pairCode: string } | { resetIdentity: true } | { everythingGrant: string } | { everythingEnd: string }
-  | { addTab: { tabId: number; projectId: string; workspaceId: string } } | { manageChrome: true };
+  | { addTab: { tabId: number; projectId: string; workspaceId: string } } | { manageChrome: true }
+  | { become: { groupId: string; who: string } } | { openMail: string } | { managePeople: string };
 /** The service worker answers the popup's next state, `ok` for pairing and reset, or why it refused. */
 type Reply = PopupState | { ok: true } | { error: string };
 declare const chrome: { runtime: {
@@ -153,7 +156,29 @@ function GroupRow({ group, act }: { group: Group; act: Act }) {
     </div>
     {acting ? <Button variant="secondary" size="compact" onClick={() => { void act({ stopGroup: group.groupId }, 'Stopped.'); }}>Stop</Button>
       : <Button variant="ghost" size="compact" onClick={() => { void act({ focusGroup: group.groupId }, ''); }}>Show</Button>}
-  </div><Everything group={group} act={act} /></div>;
+  </div><TestPeople group={group} act={act} /><Everything group={group} act={act} /></div>;
+}
+
+/** Whom you use a workspace's app as (`people.ts`): yourself or one of its project's test people, each with a login of
+ * their own. */
+function TestPeople({ group, act }: { group: Group; act: Act }) {
+  const { who, people } = group.as;
+  if (people.length === 0 && who === '') return null;
+  const now = people.find(({ id }) => id === who), waiting = people.find(({ unread }) => unread > 0);
+  return <div className="ml-6 flex flex-col gap-1.5 pb-1">
+    <div role="radiogroup" aria-label={`Who you are in ${group.name}’s app`} className="flex flex-wrap gap-1.5">
+      {[{ id: '', name: 'You', color: 'var(--foreground)', unread: 0 }, ...people].map(({ id, name, color, unread }) => <button key={id} type="button" role="radio" aria-checked={who === id}
+        onClick={() => { void act({ become: { groupId: group.groupId, who: id } }, ''); }}
+        className={`inline-flex min-h-7 items-center gap-1.5 rounded-full px-2.5 text-caption font-medium ${who === id ? '' : 'shadow-[inset_0_0_0_1px_var(--border)] hover:bg-hover'}`} style={who === id ? { background: color, color: id === '' ? 'var(--background)' : '#fff' } : undefined}>
+        {id === '' || who === id ? null : <span aria-hidden className="size-2 rounded-full" style={{ background: color }} />}{name}{unread > 0 ? <span className="tabular-nums" aria-label={`${unread} new ${unread === 1 ? 'message' : 'messages'}`}>· {unread}</span> : null}
+      </button>)}
+    </div>
+    <p className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{now ? `${now.name}${now.role ? `, ${now.role}` : ''} · ${now.email}` : 'Pick a test person to use the app as them.'}</p>
+    <span className="flex flex-wrap gap-1">
+      {waiting ? <Button variant="secondary" size="compact" onClick={() => { void act({ openMail: group.groupId }, ''); }}>New mail for {waiting.name}</Button> : null}
+      <Button variant="ghost" size="compact" onClick={() => { void act({ managePeople: group.groupId }, ''); }}>Manage test people</Button>
+    </span>
+  </div>;
 }
 
 /** Capture for a tab in a workspace group, in a row like Remove from group's: the popup is where Chrome lets GitSpace

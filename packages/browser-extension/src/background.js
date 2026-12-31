@@ -20,6 +20,7 @@ import { CaptureTracksInChrome } from './capture-tracks.ts';
 import { DOWNLOAD_URL_MAX, relaySignature, Upload } from './upload.ts';
 import { ChromeSignIns, SIGN_IN_ALARM, SIGN_IN_FORM_URLS } from './sign-in.ts';
 import { workspaceRequest } from './workspaces.ts';
+import { ChromePeople } from './people.ts';
 
 const endpoint = new URL('/api/browser-relay/extension', GITSPACE_ACCOUNT_URL).href.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
 const ACCOUNT_ORIGIN = new URL(GITSPACE_ACCOUNT_URL).origin;
@@ -148,6 +149,8 @@ let accountPowers = false;
 /** Whether the connected account takes the popup's workspace requests (its `ready` says `addTab`): the workspaces to
  * add a tab to, and adding it (`workspaces.ts`). */
 let accountAddTab = false;
+/** Whether the connected account says whom a group's app can be used as (its `ready` says `testPeople`, `people.ts`). */
+let accountTestPeople = false;
 const ADD_TAB_OFFLINE = 'Adding a tab to a workspace needs GitSpace connected to your account';
 const ADD_TAB_UPDATE = 'Your GitSpace account does not add tabs to workspaces yet; update GitSpace';
 /** Why the popup cannot add a tab to a workspace now; null when it can. */
@@ -599,9 +602,10 @@ function overlay(targetId, extra = {}) {
     const recording = mode ? captureOn(tabId) : undefined;
     // While you hold the tab, the agent that acted on its group is the one paused (the main agent when none did).
     const acting = mode === 'run' || mode === 'step' ? activity.get(channel.grant.groupId) : held ? activity.get(held.groupId) ?? { agent: 'main', doing: null } : undefined;
+    const as = mode === 'idle' && toolbarTabs.has(targetId) ? await people.view(toolbarTabs.get(targetId).groupId) : null;
     const show = mode ? { mode, workspace: channel?.grant.groupName ?? toolbarTabs.get(targetId)?.workspace ?? '', agent: acting?.agent ?? null, doing: held ? null : acting?.doing ?? null,
       capture: recording ? 'recording' : accountProtocol >= MEDIA_PROTOCOL ? 'ready' : 'none', recording: recording ? { startedAt: recording.startedAt, sound: recording.track === 'video', tracks: recording.tracked === true } : null, comments: accountComments,
-      everything: channel ? everything.until(channel.grant.groupId, Date.now()) : null } : null;
+      everything: channel ? everything.until(channel.grant.groupId, Date.now()) : null, ...(as?.who ? { as } : {}) } : null;
     // The comment tool goes along while it is on; it goes away only when it is turned off (`comment: null` in
     // `extra`), so a page in comment mode that this worker does not know of (it started again since) keeps it.
     pages.set(targetId, { tabId, shownAt: Date.now() });
@@ -1132,6 +1136,8 @@ function overlayButton(targetId, tabId, payload) {
   if (payload === 'captureStop') { const capture = captureOn(tabId); return capture ? endCapture(capture, null, true) : Promise.resolve(); }
   // End now on Everything (`powers.ts`): ended in this Chrome at once, and the relay hears it.
   if (payload === 'everythingEnd') return channel ? everything.end(channel.grant.groupId) : Promise.resolve();
+  // The bar's other test people and Back to you (`people.ts`).
+  if (payload.startsWith('become ')) { const { groupId } = toolbarTabs.get(targetId) ?? {}; return groupId ? people.become(groupId, payload.slice('become '.length)) : Promise.resolve(); }
   if (!channel || heldBy(channel.targetId)) return Promise.resolve();
   if (payload === 'stop') return stopGroup(channel.grant.groupId);
   if (payload === 'takeover' || (payload === 'take' && ['run', 'step'].includes(overlayMode(channel)) && !agentInputs.has(channel.targetId))) return take(channel.targetId, channel.grant.groupId, 'chrome', null);
@@ -1887,6 +1893,25 @@ chrome.tabs.onUpdated.addListener((tabId, change) => { if (change.url) void sign
 chrome.webRequest.onBeforeRequest.addListener(({ tabId, method, url, requestBody }) => { if (method === 'POST') void signIns.posted(tabId, url, requestBody).catch(() => {}); }, { urls: SIGN_IN_FORM_URLS, types: ['main_frame'] }, ['requestBody']);
 chrome.tabs.onCreated.addListener(tab => { void signIns.created(tab).catch(() => {}); });
 chrome.tabs.onRemoved.addListener(tabId => { void signIns.removed(tabId).catch(() => {}); });
+// ── Test people: using a workspace's app as one of them, each with a login of their own (`people.ts`) ──
+const people = new ChromePeople(chrome, {
+  stored, persist,
+  async ask(groupId) {
+    const identity = await stored('identity');
+    if (!identity || !connected) throw new Error('Test people need GitSpace connected to your account');
+    if (!accountTestPeople) return { people: [], hosts: [], google: null };
+    return workspaceRequest(GITSPACE_ACCOUNT_URL, identity, { op: 'people', groupId });
+  },
+  async tabs(groupId) {
+    const found = (await workspaceGroups()).find(({ record }) => record.groupId === groupId);
+    return found ? chrome.tabs.query({ groupId: found.group.id }) : [];
+  },
+  changed(groupId) { for (const [targetId, entry] of toolbarTabs) if (entry.groupId === groupId) void overlay(targetId); },
+});
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => { if (change.status === 'loading' && tab.url) void people.navigated(tabId, tab.url).catch(() => {}); });
+// Closing a workspace's group, or Chrome, makes you yourself again.
+chrome.tabGroups.onRemoved.addListener(() => { void serially(async () => {}).then(groupRecords).then(records => people.only(records.map(({ record }) => record.groupId))).catch(() => {}); });
+chrome.runtime.onStartup.addListener(() => { void people.only([]).catch(() => {}); });
 // ── Comments (CommentTool): the in-page comment tool on tabs of workspace groups (`comments.ts`) ──
 /** Tabs of a workspace group that show its toolbar (`idle` while nothing else uses them), kept until they leave the
  * group, by target id: `{ groupId, workspace, tabId }`. The tab you look at in a workspace group gets one while the
@@ -2105,6 +2130,8 @@ function setEnabled(on, minutes) {
     updateToolbar();
     await Promise.all([...runs.keys()].map(attemptId => endRun(attemptId, 'stopped')));
     await Promise.all([...captures.values()].map(capture => endCapture(capture, 'You turned GitSpace off in this Chrome', true)));
+    // Off, nothing here says whom you use an app as: you are yourself.
+    await people.only([]).catch(() => {});
     managingIdentity = true; identityGeneration++;
     const previous = socket; socket = undefined; connected = false;
     previous?.close();
@@ -2224,7 +2251,7 @@ async function connect() {
           updateToolbar();
           connection.close();
         } else {
-          connected = true; accountProtocol = account; accountActivity = message.groupActivity === true; accountTakeover = message.takeover === true; accountComments = message.comments === true; accountCaptureTracks = message.captureTracks === true; accountPowers = message.powers === true; accountAddTab = message.addTab === true; updateToolbar(); await chrome.storage.local.remove('compatibility');
+          connected = true; accountProtocol = account; accountActivity = message.groupActivity === true; accountTakeover = message.takeover === true; accountComments = message.comments === true; accountCaptureTracks = message.captureTracks === true; accountPowers = message.powers === true; accountAddTab = message.addTab === true; accountTestPeople = message.testPeople === true; updateToolbar(); await chrome.storage.local.remove('compatibility');
           void groupRecords().then(records => { for (const { record } of records) scheduleReport(record.groupId); }).catch(() => {});
           // The in-page controls show Capture once the account saves captures, and Comment once it takes comments: the
           // tab you look at in a workspace group gets its toolbar.
@@ -2263,7 +2290,7 @@ async function connect() {
     clearTimeout(handshakeTimeout);
     if (socket !== connection) return;
     for (const channel of channels.values()) channel.cancelNavigation?.();
-    socket = undefined; connected = false; accountProtocol = 0; accountActivity = false; accountTakeover = false; accountComments = false; accountCaptureTracks = false; accountAddTab = false; identityGeneration++; managingIdentity = true;
+    socket = undefined; connected = false; accountProtocol = 0; accountActivity = false; accountTakeover = false; accountComments = false; accountCaptureTracks = false; accountAddTab = false; accountTestPeople = false; identityGeneration++; managingIdentity = true;
     updateToolbar();
     identityOperations = identityOperations.catch(() => {}).then(async () => {
       try { await Promise.allSettled([...queues.values()]); await reset(); }
@@ -2294,7 +2321,9 @@ async function popupState() {
     project: chromeInfo?.groups.get(record.groupId) ?? null, tabs: (await chrome.tabs.query({ groupId: group.id })).length, acting: acting.has(record.groupId) ? activity.get(record.groupId) ?? null : null,
     held: [...holders.values()].some(held => held.groupId === record.groupId),
     // Everything (`powers.ts`): until when the workspace's agent has it, and whether you can allow it from here.
-    everything: { until: everything.until(record.groupId, Date.now()), available: connected && accountPowers } });
+    everything: { until: everything.until(record.groupId, Date.now()), available: connected && accountPowers },
+    // Whom its app is used as, and could be (`people.ts`).
+    as: await people.view(record.groupId) });
   const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const tabGroup = active ? groups.find(group => group.chromeGroupId === active.groupId) : undefined;
   const recording = tabGroup ? captureOn(active.id) : undefined;
@@ -2363,6 +2392,14 @@ async function addTab({ tabId, projectId, workspaceId }) {
   if (!identity) throw new Error('Human pairing required');
   await workspaceRequest(GITSPACE_ACCOUNT_URL, identity, { op: 'add', projectId, workspaceId, targetId });
 }
+/** Opens GitSpace at the page `path` gives for a group's workspace. */
+async function openWorkspace(groupId, path) {
+  const found = (await workspaceGroups()).find(({ record }) => record.groupId === groupId);
+  if (!found) throw new Error('This workspace group is gone');
+  // A group's record is kept under `group:[account, pairing, project, workspace]`.
+  const [, , projectId, workspaceId] = JSON.parse(found.key.slice('group:'.length));
+  await chrome.tabs.create({ url: new URL(path({ projectId, workspaceId }), GITSPACE_ACCOUNT_URL).href });
+}
 /** The popup's requests besides pairing; each answers with what the popup shows next. */
 function popupRequest(message) {
   if (message.popupState === true) return popupState();
@@ -2389,6 +2426,11 @@ function popupRequest(message) {
   if (message.workspaceChoices === true) return workspaceChoices();
   if (typeof message.addTab === 'object' && message.addTab !== null) return addTab(message.addTab).then(popupState);
   if (message.manageChrome === true) return stored('identity').then(identity => chrome.tabs.create({ url: new URL(`/plugins?tab=browsers&manage=${encodeURIComponent(identity?.pairingId ?? '')}`, GITSPACE_ACCOUNT_URL).href })).then(popupState);
+  // Test people (`people.ts`): using a workspace's app as one of them or as yourself, their mail, and the page they are
+  // kept on.
+  if (typeof message.become?.groupId === 'string' && typeof message.become.who === 'string') return people.become(message.become.groupId, message.become.who).then(popupState);
+  if (typeof message.openMail === 'string') return openWorkspace(message.openMail, ({ projectId, workspaceId }) => `/?project=${encodeURIComponent(projectId)}&workspace=${encodeURIComponent(workspaceId)}&panel=mail`).then(popupState);
+  if (typeof message.managePeople === 'string') return openWorkspace(message.managePeople, ({ projectId }) => `/settings?project=${encodeURIComponent(projectId)}&page=sites`).then(popupState);
 }
 /** The offscreen document's requests: signing the begin request of its uploads, and a recording that ended on its own. Hearing
  * from it at all keeps this worker running while it records. */
@@ -2442,9 +2484,11 @@ function changeIdentity(pairing) {
   const details = await pairing();
   // Captures are saved under this identity before it changes.
   await Promise.all([...captures.values()].map(capture => endCapture(capture, 'This Chrome’s GitSpace pairing changed', true)));
+  // You are yourself before another account could name people.
+  await people.only([]).catch(() => {});
   managingIdentity = true;
   identityGeneration++;
-  const previous = socket; socket = undefined; connected = false; accountProtocol = 0; accountActivity = false; accountTakeover = false; accountComments = false; accountCaptureTracks = false; accountAddTab = false; pairingCode = undefined; chromeInfo = null;
+  const previous = socket; socket = undefined; connected = false; accountProtocol = 0; accountActivity = false; accountTakeover = false; accountComments = false; accountCaptureTracks = false; accountAddTab = false; accountTestPeople = false; pairingCode = undefined; chromeInfo = null;
   previous?.close();
   for (const channel of channels.values()) channel.cancelNavigation?.();
   try {

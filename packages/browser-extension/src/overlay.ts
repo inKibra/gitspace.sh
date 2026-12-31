@@ -34,7 +34,8 @@
  * CommentView | null, cursor?: { x, y, type }, pointers?: [{ id, name, color, x, y }], report?: boolean, conceal?:
  * boolean, place?: OverlayPlace | null, remove?: true }`. `agent` and `doing` (what it is doing) may be null; in `you`, `agent` is the paused agent;
  * `comments` says the account takes comments (Comment shows); `everything` is when Everything ends (an ISO time) while the
- * workspace's agent has it, else null (End now shows beside its time left). `show` installs the overlay where the document lacks it
+ * workspace's agent has it, else null (End now shows beside its time left); `as` (`PeopleView`, `people.ts`), idle: the
+ * test person you use the workspace's app as, and the others. `show` installs the overlay where the document lacks it
  * (after a navigation) and refreshes it; `show: null` hides the toolbar, frame and cursor, leaving the pointers.
  * `place` is where the extension kept the toolbar for the tab (null: its own spot, shown); an overlay takes the first
  * it is given, and after that its own.
@@ -132,6 +133,13 @@ export const browserOverlayFunction = `function(command) {
     path(captureIcon, { d: 'M3 10v4m4.5-8v12M12 3v18m4.5-15v12m4.5-8v4', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
     const captureDot = make('span', 'flex:none;width:8px;height:8px;border-radius:50%;display:none;background:' + RED, capture);
     const captureLabel = capture.appendChild(document.createTextNode('Capture'));
+    // Test people (people.ts): up to three others you can be here, and yourself.
+    const become = [button(), button(), button()], backToYou = button();
+    for (const el of become) paint(el, false);
+    backToYou.textContent = 'Back to you';
+    backToYou.dataset.who = '';
+    paint(backToYou, true);
+    for (const el of [...become, backToYou]) el.style.display = 'none';
     // Everything (powers.ts): "Everything · 52 min left" in amber and End now, while the workspace's agent has it.
     const everythingLeft = make('span', font + 'flex:none;display:none;align-items:center;padding:4px 8px;border-radius:8px;font-size:12px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;color:#92400e;background:#fef3c7;border:1px solid #fcd34d', bar);
     const endEverything = button();
@@ -358,6 +366,7 @@ export const browserOverlayFunction = `function(command) {
     addEventListener('keydown', take, { capture: true, passive: true });
     capture.addEventListener('click', () => { press(state.capture === 'recording' ? 'captureStop' : 'capture'); captureLabel.data = state.capture === 'recording' ? 'Saving…' : 'Starting…'; });
     endEverything.addEventListener('click', () => { press('everythingEnd'); endEverything.textContent = 'Ending…'; });
+    for (const el of [...become, backToYou]) el.addEventListener('click', () => { press('become ' + el.dataset.who); });
     // ── Comments (CommentTool; comments.ts) ──
     // The toolbar's Comment, and comment mode on the tab: what is under your pointer is outlined (dashed purple, with
     // its role and name), a click anchors a new comment to that element and a drag to an area, and the draft asks for
@@ -684,20 +693,30 @@ export const browserOverlayFunction = `function(command) {
       // above it while the agent acts or you hold the tab.
       const tracked = recording?.tracks === true;
       state.tracked = tracked;
-      const tone = recording ? RED : BLUE;
+      // Whom you use the workspace's app as (people.ts): their colour round an idle tab, the others and Back to you.
+      const person = idle && !recording ? next.as?.people.find(({ id }) => id === next.as.who) ?? null : null;
+      const others = person ? next.as.people.filter(({ id }) => id !== person.id).slice(0, 3) : [];
+      become.forEach((el, index) => {
+        const other = others[index];
+        el.style.display = other ? 'inline-flex' : 'none';
+        el.textContent = other ? other.name : '';
+        el.dataset.who = other ? other.id : '';
+      });
+      backToYou.style.display = person ? 'inline-flex' : 'none';
+      const tone = recording ? RED : person ? person.color : BLUE;
       bar.style.boxShadow = '0 10px 30px rgba(0,0,0,.18)' + (yours && !recording ? '' : ', 0 0 0 1px ' + tone + '55');
       frame.style.boxShadow = yours && !recording ? 'inset 0 0 0 2px #a3a3a3' : 'inset 0 0 0 3px ' + tone + ', inset 0 0 ' + (recording ? '22px ' + tone + '40' : '26px ' + tone + '55');
-      frame.style.opacity = next.mode === 'run' || next.mode === 'step' || yours || recording ? '1' : '0';
+      frame.style.opacity = next.mode === 'run' || next.mode === 'step' || yours || recording || person ? '1' : '0';
       logo.style.display = capturing ? 'none' : '';
       logoDot.style.display = yours || idle ? 'none' : '';
       recDot.style.display = capturing ? '' : 'none';
       // While capturing, the second part is the recording's time, in the title's weight with even digits.
       where.style.cssText = capturing ? 'font-variant-numeric:tabular-nums' : 'font-weight:400;color:#737373';
       what.style.color = yours ? '#737373' : '#525252';
-      // Idle, one line in the mock's weights: "GitSpace · <workspace> · idle".
-      title.style.fontWeight = idle ? '400' : '600';
+      // Idle, one line in the mock's weights: "GitSpace · <workspace> · idle", or the test person you are.
+      title.style.fontWeight = idle && !person ? '400' : '600';
       what.style.display = idle ? 'none' : '';
-      titleTail.textContent = idle ? ' · idle' : '';
+      titleTail.textContent = idle && !person ? ' · idle' : '';
       clearInterval(state.clock);
       if (capturing) {
         who.textContent = 'Capturing · ' + next.workspace;
@@ -713,6 +732,9 @@ export const browserOverlayFunction = `function(command) {
         // The agent's ghost cursor of a script (\`gitspace-cursor\`, in the page's own world) goes too; its next draw,
         // once you hand the tab back, brings it back.
         for (const ghost of document.querySelectorAll('gitspace-cursor')) ghost.remove();
+      } else if (idle && person) {
+        who.textContent = person.name;
+        where.textContent = ' · test person' + (person.role ? ' · ' + person.role : '');
       } else if (idle) {
         who.textContent = 'GitSpace · ';
         where.style.cssText = 'font-weight:600;color:#262626';

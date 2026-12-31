@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { expect } from 'bun:test';
 import { createContext, runInContext } from 'node:vm';
 import { Window, type ShadowRoot } from 'happy-dom';
-import { BROWSER_EXTENSION_PROTOCOL, browserBase64, RuntimeAccountBrowserSignedGrantSchema, RuntimeBrowserCommentChromeRequestSchema, signRuntimeAccountBrowserAuthorization, signRuntimeAccountBrowserGrant, signRuntimeBrowserAuthorityCertificate, type RuntimeAccountBrowserAuthorizationBody, type RuntimeBrowserCommentThread, type RuntimeBrowserShare } from '@gitspace/protocol-runtime';
+import { BROWSER_EXTENSION_PROTOCOL, browserBase64, RuntimeAccountBrowserSignedGrantSchema, RuntimeBrowserCommentChromeRequestSchema, signRuntimeAccountBrowserAuthorization, signRuntimeAccountBrowserGrant, signRuntimeBrowserAuthorityCertificate, type RuntimeAccountBrowserAuthorizationBody, type RuntimeBrowserCommentThread, type RuntimeBrowserGroupPeople, type RuntimeBrowserShare } from '@gitspace/protocol-runtime';
 import { extensionFiles } from '../src/index.js';
 
 type Tab = { id: number; groupId: number; url: string; index: number; windowId: number; title?: string; width?: number; height?: number; favIconUrl?: string; status?: string };
@@ -225,10 +225,17 @@ export async function installed(options: { local?: Record<string, unknown>; live
    * Chrome, or one the account does not know, is refused. */
   const workspaces: Array<{ projectId: string; project: string; workspaceId: string; name: string; approved: boolean }> = [];
   const workspaceRequests: Array<Record<string, unknown>> = [];
+  /** Whom the account says the workspace's app can be used as, and where that app is. */
+  const groupPeople: RuntimeBrowserGroupPeople = { people: [], hosts: [], google: null };
+  /** Chrome's cookies, and the tabs the extension loaded again. */
+  const cookies: Array<{ name: string; value: string; domain: string; hostOnly: boolean; path: string; secure: boolean; httpOnly: boolean; sameSite: string }> = [];
+  const reloads: number[] = [];
+  const groupRemoved: Array<(group: { id: number }) => void> = [];
   const workspaceRequest = async (request: AccountRequest) => {
     const body = JSON.parse(new TextDecoder().decode(request.body));
     workspaceRequests.push(body);
     if (body.op === 'list') return json({ status: 'ok', value: { workspaces } });
+    if (body.op === 'people') return json({ status: 'ok', value: groupPeople });
     const chosen = workspaces.find(item => item.projectId === body.projectId && item.workspaceId === body.workspaceId);
     if (!chosen?.approved) return new Response(JSON.stringify({ status: 'error', error: { code: 'WORKSPACE_CHROME_UNAPPROVED', message: `This Chrome isn't approved in ${chosen?.project ?? 'that project'}` } }), { status: 403 });
     if (chosen.projectId !== projectId || chosen.workspaceId !== workspaceId) return new Response(JSON.stringify({ status: 'error', error: { code: 'WORKSPACE_UNKNOWN', message: 'That is not an active workspace of this account' } }), { status: 404 });
@@ -372,7 +379,7 @@ export async function installed(options: { local?: Record<string, unknown>; live
 
   const chrome = {
     runtime: {
-      id: 'extension', getURL: (path: string) => `chrome-extension://extension/${path}`, getManifest, getPlatformInfo: async () => ({ os: 'win', arch: 'x86-64' }), onMessage: { addListener: (listener: Listener) => { listeners.push(listener); } },
+      id: 'extension', getURL: (path: string) => `chrome-extension://extension/${path}`, getManifest, getPlatformInfo: async () => ({ os: 'win', arch: 'x86-64' }), onMessage: { addListener: (listener: Listener) => { listeners.push(listener); } }, onStartup: { addListener() {} },
       getContexts: async () => offscreenOpen ? [{ contextType: 'OFFSCREEN_DOCUMENT' }] : [],
       sendMessage: (message: Record<string, unknown>) => deliver(offscreenListeners, message, workerSender),
     },
@@ -418,7 +425,8 @@ export async function installed(options: { local?: Record<string, unknown>; live
     },
     tabs: {
       get: async (id: number) => tabs.get(id),
-      query: async (query: { groupId?: number; active?: boolean }) => [...tabs.values()].filter(tab => query.active ? tab.id === activeTabId && (query.groupId === undefined || tab.groupId === query.groupId) : tab.groupId === query.groupId),
+      query: async (query: { groupId?: number; active?: boolean }) => [...tabs.values()].filter(tab => (!query.active || tab.id === activeTabId) && (query.groupId === undefined || tab.groupId === query.groupId)),
+      reload: async (tabId: number) => { reloads.push(tabId); },
       update: async (tabId: number) => { focused.push({ tabId, windowId: tabs.get(tabId)?.windowId ?? -1 }); },
       /** Tabs the extension opened, by URL. */
       create: async ({ url }: { url: string }) => { opened.push(url); return { id: 1000 + opened.length, url }; },
@@ -438,7 +446,16 @@ export async function installed(options: { local?: Record<string, unknown>; live
     tabGroups: {
       get: async (id: number) => { const found = groups.get(id); if (!found) throw new Error(`No group with id: ${id}.`); return { ...found }; },
       update: async (id: number, change: Partial<Group>) => { const found = groups.get(id); if (!found) throw new Error(`No group with id: ${id}.`); Object.assign(found, change); if (change.title !== undefined) titles.push(change.title); },
-      onRemoved: { addListener() {} },
+      onRemoved: { addListener: (listener: (group: { id: number }) => void) => { groupRemoved.push(listener); } },
+    },
+    cookies: {
+      getAll: async () => cookies.map(cookie => ({ ...cookie })),
+      set: async ({ url, domain, ...cookie }: { url: string; domain?: string; name: string; value: string; path?: string }) => {
+        const entry = { path: '/', secure: false, httpOnly: false, sameSite: 'unspecified', hostOnly: domain === undefined, domain: domain ?? new URL(url).hostname, ...cookie };
+        const at = cookies.findIndex(other => other.name === entry.name && other.domain === entry.domain && other.path === entry.path);
+        cookies.splice(at < 0 ? cookies.length : at, 1, entry);
+      },
+      remove: async ({ url, name }: { url: string; name: string }) => { const { hostname, pathname } = new URL(url), at = cookies.findIndex(cookie => cookie.name === name && cookie.domain.replace(/^\./u, '') === hostname && pathname.startsWith(cookie.path)); if (at >= 0) cookies.splice(at, 1); },
     },
     webRequest: { onBeforeRequest: { addListener() {} } },
     windows: { update: async (windowId: number, change: { focused?: boolean }) => { if (change.focused) focusedWindows.push(windowId); } },
@@ -475,7 +492,7 @@ export async function installed(options: { local?: Record<string, unknown>; live
   };
   /** Starts the service worker: a worker that stopped leaves no listener and no timer behind. */
   const start = async () => {
-    for (const registered of [listeners, tabUpdated, tabRemoved, debuggerDetached, tabActivated]) registered.length = 0;
+    for (const registered of [listeners, tabUpdated, tabRemoved, debuggerDetached, tabActivated, groupRemoved]) registered.length = 0;
     for (const timer of timers.filter(entry => !entry.page)) timers.splice(timers.indexOf(timer), 1);
     const started = createContext({
       // The host's Date, so a test's setSystemTime moves the extension's clock too.
@@ -626,7 +643,9 @@ export async function installed(options: { local?: Record<string, unknown>; live
   return {
     grant, tabs, group, groups, titles, detached, attached, commands, sentCommands, overlays, pageScripts, fromPage, page: pageOf, sent, local, alarms, sockets, toolbar, focused, focusedWindows, ungrouped, removed, opened, stored: state,
     requests, uploads, uploaded, files, shares, pairingCodes, folder, favicons, hold, authorizedAsRequired, downloadCalls, download, recorders, streamIds, captureGrants, offscreenCreated, isOffscreenOpen: () => offscreenOpen,
-    commentThreads, commentRequests, workspaces, workspaceRequests, pairingId,
+    commentThreads, commentRequests, workspaces, workspaceRequests, groupPeople, cookies, reloads, pairingId,
+    /** You close a workspace's group: Chrome closes its tabs, and reports the group gone. */
+    closeGroup: async (id: number) => { for (const tab of [...tabs.values()].filter(({ groupId }) => groupId === id)) tabs.delete(tab.id); groups.delete(id); for (const listener of groupRemoved) listener({ id }); await settle(); },
     execute, authorize, begin, signGrant, preview, popup, pageEvent, alarm, relay, fromRelay, ask, updateTab, navigate, closeTab, openPopup, advance, waitFor, restart,
     /** You bring a tab to the front of its window, as Chrome reports it (`chrome.tabs.onActivated`). */
     activate: (tabId: number) => { activeTabId = tabId; for (const listener of tabActivated) listener({ tabId, windowId: tabs.get(tabId)?.windowId ?? 1 }); },

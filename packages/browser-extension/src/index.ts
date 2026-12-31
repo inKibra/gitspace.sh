@@ -37,7 +37,7 @@ export function extensionFiles(accountUrl: string): Record<string, string> {
     'sign-in-card.js': SIGN_IN_CARD_SCRIPT,
     [SIGN_IN_PAGE]: SIGN_IN_PAGE_HTML,
     'signed-in.js': SIGN_IN_PAGE_SCRIPT,
-    'manifest.json': JSON.stringify({ manifest_version: 3, name: 'GitSpace Browser Relay', version: '5.16.0', minimum_chrome_version: '124', permissions: ['debugger', 'scripting', 'tabs', 'tabGroups', 'alarms', 'storage', 'downloads', 'tabCapture', 'offscreen', 'favicon', 'declarativeNetRequestWithHostAccess', 'webRequest'], host_permissions: ['<all_urls>', `${origin}/*`], background: { service_worker: 'background.js' }, content_scripts: [{ matches: [`${protocol}//${hostname}/*`], js: ['sign-in-card.js'], run_at: 'document_start' }], action: { default_popup: 'popup.html', default_title: 'GitSpace' } }),
+    'manifest.json': JSON.stringify({ manifest_version: 3, name: 'GitSpace Browser Relay', version: '5.17.0', minimum_chrome_version: '124', permissions: ['debugger', 'scripting', 'tabs', 'tabGroups', 'alarms', 'storage', 'downloads', 'tabCapture', 'offscreen', 'favicon', 'declarativeNetRequestWithHostAccess', 'webRequest', 'cookies'], host_permissions: ['<all_urls>', `${origin}/*`], background: { service_worker: 'background.js' }, content_scripts: [{ matches: [`${protocol}//${hostname}/*`], js: ['sign-in-card.js'], run_at: 'document_start' }], action: { default_popup: 'popup.html', default_title: 'GitSpace' } }),
   };
   const build = createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0, 32);
   files['background.js'] = `const GITSPACE_EXTENSION_BUILD = ${JSON.stringify(build)};\n${files['background.js']}`;

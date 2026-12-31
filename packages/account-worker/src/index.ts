@@ -57,7 +57,7 @@ import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
 import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname, machineService, NO_SUCH_SERVICE, serviceClosedTo, visibleService } from './service-access.js';
 import { serveIngress } from './service-ingress.js';
-import { servePretendGoogle } from './pretend-google.js';
+import { groupPeople, servePretendGoogle } from './pretend-google.js';
 import { serveServiceTokenRefresh } from './service-tokens.js';
 import { forwardSharedServiceRequest, handleServiceShareRedeem } from './service-shares.js';
 import { SERVICE_COOKIE, SERVICE_FRAME_COOKIE, SERVICE_FRAME_STATE_COOKIE, SERVICE_SHARE_COOKIE, SERVICE_STATE_COOKIE } from '@gitspace/protocol/service-access';
@@ -1642,10 +1642,12 @@ export default {
       const read = await readBrowserSignedRequest(request, 'comment');
       return browserRouteReply(read.ok ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayComment(read.request, read.body) : read);
     }
-    // Your Chrome's popup adding a tab to a workspace, signed by its pairing key.
+    // Your Chrome's popup adding a tab to a workspace, or asking for a workspace's test people, signed by its pairing key.
     if (url.pathname === BROWSER_WORKSPACES_PATH) {
       const read = await readBrowserSignedRequest(request, 'workspace');
-      return browserRouteReply(read.ok ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayWorkspaces(read.request, read.body) : read);
+      if (!read.ok) return browserRouteReply(read);
+      const answer = await env.RELAY.getByName(env.RELAY_NAME).browserRelayWorkspaces(read.request, read.body);
+      return browserRouteReply(answer.ok && 'peopleOf' in answer.value ? { ok: true, value: await groupPeople(env, answer.value.peopleOf) } : answer);
     }
     // Capture share links: public, before device authority (an open signed by one of the account's devices is checked there).
     if (url.pathname === BROWSER_CAPTURE_SHARE_PATH || url.pathname.startsWith('/api/capture-shares/')) return serveBrowserCaptureShare(request, env);

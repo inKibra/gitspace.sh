@@ -106,6 +106,8 @@ Test people are made-up users of the app you build, such as Maya, an admin, and 
 
 **In the cloud browser** each test person has a window of their own, with their own logins, so agents can use your app as Maya and as Theo at the same time. Ask for it by name: "order as Theo, then check as Maya that it arrived". In a person's window the pretend Google only asks to continue as them. The Browser tab shows whose window a tab is in. The windows close with the cloud browser, after 5 minutes without use, and the next one signs in again.
 
+**In your own Chrome,** with the GitSpace extension (5.17 or later), click its icon and choose **You**, **Maya** or **Theo** under the workspace. Your app's tabs load again as that person, each keeps their own login, and a bar in the page says who you are and brings you back. The switch covers the workspace's services, sites marked as **Our app**, and `localhost` while a tab of the group shows it, in all of this Chrome's tabs. Every other site stays as it is, your real Google too. Closing the tab group or Chrome makes you yourself again. An app that keeps its login in the browser's IndexedDB, as Firebase does, keeps one login for everybody; use the cloud browser for it.
+
 **Mail.** A test person's address is the workspace's own with their name after a `+`, as in `order-page-1a2b.riverbend+maya@gssh.dev`, so invitations and sign-in links arrive in the workspace's mailbox, where agents read them for one person. Mail is taken only from senders in Contacts: add your app's sender under **Project settings › Contacts**.
 
 Switch **Pretend Google** off to let your app in workspaces use the Google it is set up with.

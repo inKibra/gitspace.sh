@@ -5,7 +5,8 @@
 import type { PretendAnswer, PretendRequest, PretendSignIn, TestPerson } from '@gitspace/pretend-sign-in/worker';
 import { browserOriginMatches } from '@gitspace/protocol-environment';
 import { exportJWK, generateKeyPair, type JWK } from 'jose';
-import { inboundDomainsOf, mailChanged, mailTeamOf } from './account-mail-inbound.js';
+import type { RuntimeBrowserGroupPeople } from '@gitspace/protocol-runtime';
+import { inboundDomainsOf, mailChanged, mailTeamOf, workspaceMailboxName } from './account-mail-inbound.js';
 import { accountObject } from './account-objects.js';
 import { projectSites } from './chrome-sites.js';
 import { PRETEND_SIGN_IN_SOURCE } from './generated/pretend-sign-in.js';
@@ -99,6 +100,22 @@ export class PretendGoogle {
     this.last = answered.catch(() => undefined);
     return answered;
   }
+}
+
+/** Whom a Chrome can use the app of a workspace as, for the workspace's group there. */
+export async function groupPeople(env: Env, { projectId, workspaceId }: { projectId: string; workspaceId: string }): Promise<RuntimeBrowserGroupPeople> {
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`);
+  const { people, google } = await acrossRelease(() => authority.testPeople());
+  if (people.length === 0) return { people: [], hosts: [], google: null };
+  const mailbox = accountObject(env.WORKSPACE_MAILBOX, workspaceMailboxName(env.ACCOUNT_ID, projectId, workspaceId));
+  const [here, services, sites, inbox] = await Promise.all([
+    peopleIn(env, projectId, workspaceId, people), acrossRelease(() => authority.workspaceServices(workspaceId)), projectSites(env, env.ACCOUNT_ID, projectId), acrossRelease(() => mailbox.listMessages({ folder: 'inbox', limit: 200 })),
+  ]);
+  return {
+    people: here.map((person) => ({ ...person, unread: inbox.filter(({ unread, tag }) => unread && tag === person.id).length })),
+    hosts: [...services.map(({ url }) => new URL(url).hostname), ...sites.filter(({ app, proposed }) => app && !proposed).map(({ pattern }) => pattern)],
+    google: google.on ? issuerOf(env, workspaceId) : null,
+  };
 }
 
 /** `uri` if a code for workspace `workspaceId` may go there, else null. */
