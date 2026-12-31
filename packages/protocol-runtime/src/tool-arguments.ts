@@ -277,7 +277,7 @@ export const RuntimeSlackPostArgumentsSchema = z.object({
   action: z.enum(['post', 'channels']).optional().describe('post (default) sends text to Slack; channels lists the Slack channels opted into Workspace updates for this project, with their descriptions.'),
   text: z.string().trim().min(1).max(1_500).optional().describe('The Slack mrkdwn message to post (up to 1,500 characters). GitSpace automatically prefixes the project and clickable workspace link. Never include secrets or raw logs.'),
   channel: z.string().trim().min(1).max(80).optional().describe('Channel name (with or without #) when multiple channels accept updates for this project, or "all" to post to every opted-in channel. Optional when only one channel accepts updates.'),
-  threadTs: z.string().trim().min(1).max(64).optional().describe('Optional Slack thread timestamp returned by an earlier slack_post call to reply in that thread.'),
+  threadTs: z.string().trim().min(1).max(64).optional().describe('Optional Slack thread timestamp returned by an earlier slack_post call to reply in that thread. Without it, the post replies in the Slack thread that asked this workspace for the work, when there is one.'),
 }).strict().superRefine((value, context) => {
   if ((value.action ?? 'post') === 'post' && (value.text === undefined || value.text.trim() === '')) {
     context.addIssue({ code: 'custom', path: ['text'], message: 'text is required when posting to Slack (or pass action: "channels" to list channels)' });

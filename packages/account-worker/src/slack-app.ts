@@ -221,7 +221,8 @@ export interface DueSlackPulseThread {
 export interface SlackUpdateChannel { channelId: string; name: string; description: string }
 export interface SlackUpdatePostResult {
   status: 'posted' | 'none' | 'ambiguous' | 'not_allowed' | 'rate_limited';
-  posted?: Array<{ channelId: string; channel: string; ts: string }>;
+  /** `threadTs`: the thread the post replied in, when it did. */
+  posted?: Array<{ channelId: string; channel: string; ts: string; threadTs?: string }>;
   channels: SlackUpdateChannel[];
   message: string;
 }
@@ -585,7 +586,18 @@ export class SlackApp {
       .map((channel) => ({ channelId: channel.channelId, name: channel.name, description: channel.description ?? '' }));
   }
 
-  /** Posts a workspace-authored update to opted-in channel(s) for `input.projectId`, rate-limited per workspace. */
+  /** The Slack thread in `channelId` that most recently asked `workspaceId` for work (`subscribeThread`) and is still
+   * subscribed to it, or null. */
+  private askingThread(projectId: string, workspaceId: string, channelId: string): string | null {
+    return this.vault.sql.exec<{ thread_ts: string }>(
+      'SELECT thread_ts FROM slack_thread_subscriptions WHERE project_id = ? AND workspace_id = ? AND channel_id = ? AND expires_at > ? ORDER BY expires_at DESC, thread_ts DESC LIMIT 1',
+      projectId, workspaceId, channelId, Date.now(),
+    ).toArray()[0]?.thread_ts ?? null;
+  }
+
+  /** Posts a workspace-authored update to opted-in channel(s) for `input.projectId`, rate-limited per workspace. With
+   * no `threadTs`, a channel where a thread asked this workspace for work gets the update as a reply in that thread
+   * (the most recent one), not on its main timeline. */
   async postUpdate(input: { projectId: string; workspaceId: string | null; workspaceName: string; text: string; channel?: string; threadTs?: string }): Promise<SlackUpdatePostResult> {
     const channels = this.updateChannels(input.projectId);
     const describe = (list: readonly SlackUpdateChannel[]) => list.map((ch) => ch.description ? `#${ch.name} (${ch.description})` : `#${ch.name}`).join(', ');
@@ -626,12 +638,13 @@ export class SlackApp {
       actor = `<${escaped(url.href)}|${wsLabel}>`;
     }
     const body = `*${projectLabel}* · ${actor}\n${input.text.trim().slice(0, 1_500)}`;
-    const posted: Array<{ channelId: string; channel: string; ts: string }> = [];
+    const posted: Array<{ channelId: string; channel: string; ts: string; threadTs?: string }> = [];
     for (const target of targets) {
+      const threadTs = input.threadTs || (input.workspaceId ? this.askingThread(input.projectId, input.workspaceId, target.channelId) : null);
       const res = await slackCall('chat.postMessage', `Bearer ${token}`, {
-        channel: target.channelId, text: body, unfurl_links: 'false', ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
+        channel: target.channelId, text: body, unfurl_links: 'false', ...(threadTs ? { thread_ts: threadTs } : {}),
       }, PostedSchema);
-      posted.push({ channelId: target.channelId, channel: target.name, ts: res.ts });
+      posted.push({ channelId: target.channelId, channel: target.name, ts: res.ts, ...(threadTs ? { threadTs } : {}) });
     }
     this.vault.sql.exec('INSERT OR REPLACE INTO slack_seen(key, at) VALUES (?, ?)', `${bucket}${now}:${crypto.randomUUID().slice(0, 8)}`, now);
     return { status: 'posted', posted, channels, message: `Posted to ${posted.map((p) => `#${p.channel}`).join(', ')}.` };

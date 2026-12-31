@@ -581,6 +581,48 @@ describe('@GitSpace answers (K2)', () => {
     expect(limited.status).toBe('rate_limited');
   });
 
+  it('replies in the thread that asked the workspace for work when no threadTs is given', async () => {
+    const posted: Array<{ channel: string; threadTs: string | null }> = [];
+    slackApi(200);
+    network.use(
+      http.post(`${API}/users.conversations`, () => HttpResponse.json({
+        ok: true,
+        channels: [{ id: 'C0ENG', name: 'eng-v6' }, { id: 'C0REL', name: 'v6-releases' }],
+        response_metadata: { next_cursor: '' },
+      })),
+      http.post(`${API}/chat.postMessage`, async ({ request }) => {
+        const form = await request.formData();
+        posted.push({ channel: String(form.get('channel')), threadTs: form.get('thread_ts') === null ? null : String(form.get('thread_ts')) });
+        return HttpResponse.json({ ok: true, ts: `1700000001.00${posted.length}` });
+      }),
+    );
+    const ids = await projects();
+    await install();
+    await vault().setSlackChannel(env.ACCOUNT_ID, { channel: 'eng-v6', projectIds: [ids.crumb], kinds: ['updates'] });
+    await vault().setSlackChannel(env.ACCOUNT_ID, { channel: 'v6-releases', projectIds: [ids.crumb], kinds: ['updates'] });
+    const post = (workspaceId: string, extra: { channel?: string; threadTs?: string } = {}) =>
+      vault().slackPostUpdate({ projectId: ids.crumb, workspaceId, workspaceName: 'Desk', text: 'Done.', channel: 'eng-v6', ...extra });
+
+    // Nobody asked from Slack: the main timeline, as before.
+    expect((await post('w-desk')).posted).toEqual([{ channelId: 'C0ENG', channel: 'eng-v6', ts: '1700000001.001' }]);
+
+    // Two threads in #eng-v6 asked w-desk; the later one gets the reply.
+    await vault().slackSubscribeThread({ channelId: 'C0ENG', threadTs: '1700000000.100', projectId: ids.crumb, workspaceIds: ['w-desk'] });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await vault().slackSubscribeThread({ channelId: 'C0ENG', threadTs: '1700000000.200', projectId: ids.crumb, workspaceIds: ['w-desk'] });
+    expect((await post('w-desk')).posted).toEqual([{ channelId: 'C0ENG', channel: 'eng-v6', ts: '1700000001.002', threadTs: '1700000000.200' }]);
+
+    // A threadTs the agent passes wins; another channel and another workspace are not moved.
+    await post('w-desk', { threadTs: '1700000000.900' });
+    await post('w-desk', { channel: 'v6-releases' });
+    await post('w-other');
+    expect(posted.slice(2)).toEqual([
+      { channel: 'C0ENG', threadTs: '1700000000.900' },
+      { channel: 'C0REL', threadTs: null },
+      { channel: 'C0ENG', threadTs: null },
+    ]);
+  });
+
   it('persists and clears an explicit Slack assistant model override', async () => {
     slackApi(200);
     await install();
