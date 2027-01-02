@@ -86,7 +86,8 @@ export function FlowDialog({ id, title, description, steps, step = 0, done = fal
       <DialogHeader><DialogTitle>{title}</DialogTitle>{description ? <DialogDescription>{description}</DialogDescription> : null}</DialogHeader>
       {steps ? <StepIndicator steps={steps} current={step} done={done} /> : null}
       <div className="flex flex-col gap-4">{children}</div>
-      <DialogFooter className="flex-wrap">{footer}</DialogFooter>
+      {/* A long dialog scrolls under its buttons. */}
+      <DialogFooter className="sticky -bottom-6 z-10 -mx-6 -mb-6 mt-3 flex-wrap bg-inherit px-6 pb-6 pt-3">{footer}</DialogFooter>
     </DialogContent>
   </Dialog>;
 }

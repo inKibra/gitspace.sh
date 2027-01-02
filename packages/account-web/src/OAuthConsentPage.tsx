@@ -14,6 +14,7 @@ import { chosenAccess, joined, McpWayEditor, McpWhereEditor, Pick, scopeFor, sta
 import type { StepUp } from './passkeys.js';
 import { Row } from './settings/team-kit.js';
 import { StepUpPrompt, stepUpErrorMessage, useStepUp } from './StepUpPrompt.js';
+import { STANDALONE_PAGE } from './standalonePage.js';
 
 const signedFetch = createDeviceSignedFetch(loadDevice, code => { throw new DeviceRejectedError(code); });
 
@@ -180,14 +181,13 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
   const line: ReactNode = loadError ? <p role="alert" className="text-body text-destructive [overflow-wrap:anywhere]">{loadError}</p>
     : view === null ? <p role="status" className="text-body text-muted-foreground">Loading the request…</p>
     : leavingFor ? <p role="status" className="text-body text-foreground">Returning to <strong className="font-semibold">{leavingFor}</strong>…</p> : null;
-  if (view === null || line) return <div className="flex h-dvh flex-col items-center justify-center bg-background p-3 text-foreground antialiased sm:p-6">
+  if (view === null || line) return <div className={`${STANDALONE_PAGE} items-center justify-center p-3 sm:p-6`}>
     <main className="flex w-full max-w-2xl flex-col gap-3 rounded-2xl border border-border bg-card px-4 py-5 sm:px-7 sm:py-6"><h1 className="text-[22px] font-semibold leading-tight">Connect an app to GitSpace</h1>{line}</main>
   </div>;
   const byPasskey = powerful.length > 0 && !recovered && challenge?.passkeyAvailable !== false;
   const app = view.client.name;
-  // The middle scrolls. In a window too low for that (a phone on its side, or with its keyboard up) the page does.
-  return <div className="flex h-dvh flex-col items-center overflow-y-auto overscroll-contain bg-background p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-foreground antialiased sm:p-6">
-    <main className="my-auto flex max-h-full min-h-[28rem] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-card">
+  return <div className={`${STANDALONE_PAGE} items-center p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6`}>
+    <main className="my-auto flex w-full max-w-2xl shrink-0 flex-col overflow-clip rounded-2xl border border-border bg-card">
       <header className="flex shrink-0 items-start gap-4 border-b border-border px-4 py-4 sm:px-7 sm:py-5" aria-label="Who is asking">
         {view.client.logoUri ? <img src={view.client.logoUri} alt="" referrerPolicy="no-referrer" className="size-12 shrink-0 rounded-xl object-contain" />
           : <span aria-hidden className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-foreground text-[18px] font-semibold text-background">{app.slice(0, 1).toUpperCase()}</span>}
@@ -196,7 +196,7 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
           <Asking view={view} />
         </div>
       </header>
-      <div className="flex min-h-0 flex-col gap-7 overflow-y-auto overscroll-contain px-4 py-5 sm:px-7 sm:py-6" inert={busy}>
+      <div className="flex flex-col gap-7 px-4 py-5 sm:px-7 sm:py-6" inert={busy}>
         <McpWayEditor app={app} suited={suitedWay(app)} bot={bot?.name ?? null} choice={choice} change={next => setChoice(now => ({ ...now, ...next }))} refusals={refusals} plugins={plugins} />
         <McpWhereEditor where={where} change={next => setWhere(now => ({ ...now, ...next }))} projects={ownProjects} ceiling={ceiling} lifetimes={ttls}
           none={canCreate ? 'No projects yet: name a new one below.' : bot ? `${bot.name} is in no project yet: a project’s Lead adds it.` : 'You’re in no project yet: ask a Lead to add you to one.'}
@@ -212,7 +212,7 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
         </section> : null}
         <p className="text-caption text-muted-foreground">You can change or end this any time in {bot ? `${bot.name}’s sign-ins, under Settings › People & roles` : 'Settings › MCP clients'}.</p>
       </div>
-      <footer className="flex shrink-0 flex-wrap items-center gap-3 border-t border-border px-4 py-3 sm:px-7 sm:py-4" data-oauth-decision>
+      <footer className="sticky bottom-0 z-10 flex shrink-0 flex-wrap items-center gap-3 border-t border-border bg-card px-4 py-3 sm:px-7 sm:py-4" data-oauth-decision>
         <div className="flex min-w-0 grow basis-60 flex-col gap-1">
           <p className="text-caption text-foreground [overflow-wrap:anywhere] [text-wrap:pretty]" aria-live="polite">{summary(app)}</p>
           {error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p> : null}
