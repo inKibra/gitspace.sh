@@ -12,7 +12,7 @@ import { stackOf } from '../sidebar/graph.js';
 import { PrChip } from '../sidebar/parts.js';
 import { StateChip } from './WorkCard.js';
 import { WorkPicture } from './WorkPicture.js';
-import { pullSays, sinceText, type Work } from './work.js';
+import { pullSays, sinceText, STATE_CHIP, type Work } from './work.js';
 
 /** What a card has no room for. */
 export interface PeekDetails {
@@ -199,7 +199,7 @@ function Panel({ work, works, details, files, pinned, now, row, onOpen, onAct, o
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4 pt-3.5">
       <p className="flex min-w-0 items-center gap-2 text-[12px] text-muted-foreground">
         <span className="min-w-0 truncate font-semibold text-foreground">{item.name}</span><span className="shrink-0">{work.project}</span>{details.computer ? <span className="shrink-0">on {details.computer}</span> : null}
-        <span className="ml-auto shrink-0">{work.line ? null : <StateChip chip={work.chip} small />}</span>
+        <span className="ml-auto shrink-0">{work.runs ? <StateChip chip={STATE_CHIP.running} small /> : work.line ? null : <StateChip chip={work.chip} small />}</span>
       </p>
       {work.title !== item.name && (!work.line || work.title !== work.says) ? <h2 title={work.title} className="mt-1.5 line-clamp-2 text-pretty text-[15.5px] font-semibold leading-[1.3] tracking-[-0.01em] text-foreground">{work.title}</h2> : null}
       {details.message ? <Part title="Its last message" side={details.message.at ? sinceText(details.message.at, now) : null}><Message key={item.id} text={details.message.text} short={work.line !== null} /></Part> : null}

@@ -17,6 +17,7 @@ import { isJsonValue, type JsonValue } from './staging.js';
 import type { ItemInteractionProps, TranscriptItemState } from './TranscriptItemView.js';
 import { fullTime } from './time.js';
 import { CallComment, useCallCommentCount } from '../comments/CommentLayer.js';
+import { presenceOf } from './presence.js';
 import { scriptSubmission } from './script-submission.js';
 import { InlineChangeGuide } from '../guide/InlineChangeGuide.js';
 
@@ -43,7 +44,8 @@ export interface GroupCall {
   onRetry?(): void;
 }
 
-export type ToolRun<T> = { tools: false; entry: T } | { tools: true; entries: T[] };
+/** Entries drawn as one: tool calls, or notices of one kind (`presenceOf`), or one entry alone. */
+export interface ToolRun<T> { tools: boolean; entries: T[] }
 
 /** Custom messages the runtime recorded as calls, the legacy `todo` call, `ghost_ask` calls (their question and answer
  * show as a card), calls whose takeover, secure-input, site or lifecycle approval card shows in their place, fill_secret
@@ -61,19 +63,17 @@ function groupable(item: TranscriptItem, cards: QuestionCards | null): boolean {
   return true;
 }
 
-/** Consecutive groupable tool calls of one turn become one run; every other entry is a run of its own. */
+/** Consecutive groupable tool calls of one turn become one run (`tools`), as do consecutive notices of a computer that went
+ * offline or came back; every other entry is a run of its own. */
 export function toolRuns<T extends { item: TranscriptItem; turnId: string }>(entries: readonly T[], cards: QuestionCards | null): ToolRun<T>[] {
   const runs: ToolRun<T>[] = [];
-  let open: T[] | null = null;
+  let open: { kind: 'tools' | 'presence'; run: ToolRun<T> } | null = null;
   for (const entry of entries) {
-    if (!groupable(entry.item, cards)) {
-      open = null;
-      runs.push({ tools: false, entry });
-    } else if (open && open[0]!.turnId === entry.turnId) open.push(entry);
-    else {
-      open = [entry];
-      runs.push({ tools: true, entries: open });
-    }
+    const kind = groupable(entry.item, cards) ? 'tools' : presenceOf(entry.item) ? 'presence' : null;
+    if (open && open.kind === kind && open.run.entries[0]?.turnId === entry.turnId) { open.run.entries.push(entry); continue; }
+    const run: ToolRun<T> = { tools: kind === 'tools', entries: [entry] };
+    open = kind === null ? null : { kind, run };
+    runs.push(run);
   }
   return runs;
 }

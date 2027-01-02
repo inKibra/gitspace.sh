@@ -5,6 +5,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { PresenceRow } from './PresenceRow.js';
+import { toolRuns } from './ToolGroup.js';
 import { TranscriptItemView } from './TranscriptItemView.js';
 
 function html(item: TranscriptItem): string {
@@ -153,6 +155,21 @@ describe('turns that are not the person\'s or the agent\'s', () => {
     await act(() => root.unmount());
     vi.unstubAllGlobals();
     expect(html({ id: 'e2', type: 'interruption', reason: 'event', kind: 'machine-ready', title: 'Machine', detail: 'The build machine is ready.' })).toContain('data-notice="Machine"');
+  });
+
+  it('shows a computer that came and went as one line: how it is now, how often it was gone, and every time underneath', () => {
+    const said = (id: string, away: boolean, at: string, turnId = 'turn-1', machine = 'Desktop') => ({ turnId, item: { id, type: 'interruption', reason: 'machine', title: 'Machine', at, detail: away
+      ? `Machine ${machine} went offline. Commands on it fail until it reconnects; attach another machine if this work cannot wait.` : `Machine ${machine} is back online; commands can run on it again.` } satisfies TranscriptItem });
+    const local = (day: number, hour: number, minute: number) => new Date(2025, 10, day, hour, minute).toISOString();
+    const other = { turnId: 'turn-1', item: { id: 'n9', type: 'interruption', reason: 'machine', title: 'Machine', detail: 'Sync with Desktop failed: disk full' } satisfies TranscriptItem };
+    const runs = toolRuns([said('a', false, local(3, 5, 23)), said('b', true, local(3, 6, 27)), said('c', false, local(3, 6, 44)), said('d', true, local(4, 20, 56)), other, said('e', false, local(5, 8, 0)), said('f', true, local(5, 9, 0), 'turn-2')], null);
+    expect(runs.map(({ tools, entries }) => [tools, entries.length])).toEqual([[false, 4], [false, 1], [false, 1], [false, 1]]);
+    const page = new DOMParser().parseFromString(renderToStaticMarkup(<PresenceRow items={runs[0]?.entries.map(({ item }) => item) ?? []} />), 'text/html');
+    expect(page.querySelector('summary')?.textContent).toBe('Desktop is offline · 3 times since Nov 3');
+    expect([...page.querySelectorAll('li')].map((row) => row.textContent)).toEqual(['until Nov 3 · 05:23', 'Nov 3 · 06:27 – 06:4417m', 'since Nov 4 · 20:56']);
+    // One alone is that line, without what was written for the agent.
+    expect(text(said('e', false, local(5, 8, 0)).item)).toContain('Desktop is back online');
+    expect(text(said('e', false, local(5, 8, 0)).item)).not.toContain('commands');
   });
 
   it('shows the workspace board as one quiet line with the whole board folded underneath', () => {

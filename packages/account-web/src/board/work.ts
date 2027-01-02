@@ -27,7 +27,7 @@ const QUIET_AFTER_MS = 7 * 24 * 60 * 60_000;
 export type WorkChip = { label: string; tone: 'question' | 'approval' | 'review' | 'stuck' | 'running' | 'still' };
 /** A workspace as its card and its row show it. `says`: the largest line, what it asks or what it is about; `about`:
  * what it is about, under what it asks; `note`: what goes on, null for one that asks. `line`: its line of the Inbox;
- * `ask`: the question its card answers in place. */
+ * `runs`: its agent works on while that waits; `ask`: the question its card answers in place. */
 export interface Work {
   item: RowItem;
   project: string;
@@ -38,6 +38,7 @@ export interface Work {
   note: string | null;
   since: Date | null;
   line: InboxLine | null;
+  runs: boolean;
   ask: CardAsk | null;
   pulls: readonly LinkedPullRequest[];
 }
@@ -45,7 +46,7 @@ export interface Work {
 const CHIP: Record<InboxLine['kind'], WorkChip> = {
   question: { label: 'Question', tone: 'question' }, approval: { label: 'Approval', tone: 'approval' }, review: { label: 'Review', tone: 'review' }, stuck: { label: 'Stuck', tone: 'stuck' },
 };
-const STATE_CHIP: Record<Exclude<WorkState, 'needs'>, WorkChip> = {
+export const STATE_CHIP: Record<Exclude<WorkState, 'needs'>, WorkChip> = {
   running: { label: 'Running', tone: 'running' }, waiting: { label: 'Waiting', tone: 'still' }, standing: { label: 'Idle', tone: 'still' }, finished: { label: 'Finished', tone: 'still' }, quiet: { label: 'Quiet', tone: 'still' },
 };
 
@@ -112,8 +113,8 @@ export function workOf(projects: readonly { name: string; items: readonly RowIte
     const others = new Map(items.map((item) => [item.id, item])), pullsOf = (id: string) => pullRequests[id] ?? (others.get(id)?.summary?.pulls ?? []).map(linkedPull);
     return items.map((item): Work => {
       const pulls = pullsOf(item.id), line = lines?.get(item.id) ?? null, title = titleOf(item, pulls), summary = item.summary, stateSince = summary?.stateSince ?? null;
-      const work = { item, project: name, title, says: title, line, ask: null, pulls };
-      if (line) return { ...work, ask: line.kind === 'question' ? waits?.asks.get(item.id) ?? null : null, state: 'needs', chip: line.label === null ? CHIP[line.kind] : { ...CHIP[line.kind], label: line.label }, says: line.kind === 'review' ? plainTitle(line.title) : line.title, note: null, since: line.since === null ? null : new Date(line.since) };
+      const work = { item, project: name, title, says: title, line, runs: false, ask: null, pulls };
+      if (line) return { ...work, runs: item.state === 'running' && summary?.freshness !== 'stale', ask: line.kind === 'question' ? waits?.asks.get(item.id) ?? null : null, state: 'needs', chip: line.label === null ? CHIP[line.kind] : { ...CHIP[line.kind], label: line.label }, says: line.kind === 'review' ? plainTitle(line.title) : line.title, note: null, since: line.since === null ? null : new Date(line.since) };
       // The browser can't confirm that it still runs.
       if (summary?.freshness === 'stale' && summary.status?.primaryColor === 'green') return { ...work, state: 'running', chip: { label: 'Status unavailable', tone: 'still' }, note: agentLine(summary), since: null };
       if (!waits && (item.state === 'needs-you' || item.state === 'failed')) return { ...work, state: 'needs', chip: item.state === 'failed' ? CHIP.stuck : CHIP.question, note: summary?.preview ?? null, since: summary?.waitingSince ?? stateSince };
@@ -133,7 +134,7 @@ export function shows(work: Work, filter: WorkFilter): boolean {
   if (filter === 'starred') return work.item.starred;
   if (filter === 'mine') return work.item.mine;
   if (filter === 'free') return work.item.handleHolders.length === 0;
-  return work.state === filter;
+  return work.state === filter || filter === 'running' && work.runs;
 }
 
 /** What needs the person, then what runs, waits, is finished, is quiet; within one, by the Inbox's order of kinds, then

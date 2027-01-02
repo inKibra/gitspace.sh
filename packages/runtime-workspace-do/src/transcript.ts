@@ -62,7 +62,7 @@ const addendumKeys = z.object({ keys: z.array(z.string()) });
 /** What each addendum of a conversation is about, for the person who reads along. */
 const ADDENDUM_ABOUT: Readonly<Record<string, string>> = {
   workspace: 'which workspace this is', services: 'its service addresses', asking: 'how to end a turn', skills: 'the skills that are on', canonical: 'the goal, workflow and rubric',
-  preferences: 'how the person likes agents to work', instructions: 'the project’s changed instructions', 'repository-unread': 'instructions of the repository it couldn’t read', phase: 'the phase', stack: 'the stack',
+  preferences: 'how the person likes agents to work', instructions: 'the project’s changed instructions', 'repository-unread': 'instructions of the repository it couldn’t read', phase: 'the phase', stack: 'the stack', machine: 'which computers are online',
 };
 
 /** `event` as part of the turn it lands in: a user message no input placed shows as a notice instead of opening a turn. */
@@ -73,7 +73,7 @@ function inTurn(event: TranscriptEvent, entry: EntryRecord): TranscriptEvent {
   const keys = entry.kind === ADDENDUM ? addendumKeys.safeParse(entry.data).data?.keys ?? [] : null;
   // What GitSpace tells the agent beside its instructions is long, and nobody's words: the row says only what it is about.
   const shown = keys === null ? { title: IN_TURN_TITLE[entry.kind] ?? 'Note' }
-    : { title: 'Told the agent', detail: new Intl.ListFormat('en', { type: 'conjunction' }).format(keys.flatMap(key => ADDENDUM_ABOUT[key] ?? [])) || 'what changed around it' };
+    : { title: 'Told the agent', detail: new Intl.ListFormat('en', { type: 'conjunction' }).format([...new Set(keys.flatMap(key => ADDENDUM_ABOUT[key.replace(/^machine:.*/u, 'machine')] ?? []))]) || 'what changed around it' };
   return { ...event, payload: { ...event.payload, message: { role: 'custom', customType: MACHINE_NOTICE, display: true, ...shown, content } } };
 }
 

@@ -78,6 +78,7 @@ import { executePullRequestThreadsTool } from './pull-request-threads.js';
 import { dataForAgent } from './workspace-data.js';
 import { SpaceDataToolArgsSchema, WorkspaceDataViewSchema } from '@gitspace/protocol/workspace-data';
 import { cutForAgent } from '@gitspace/protocol-workspace';
+import { absenceAddenda } from './machine-absence.js';
 import { layoutNeeds, machineCapabilities } from './runtime-attachments.js';
 import { compareCloudHistory, readCloudBaseTips, readCloudStackPositions, readCloudWorkspaceBase } from './cloud-stack-status.js';
 import type { FleetMachineDefinition } from './fleet-catalog.js';
@@ -1979,6 +1980,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const phase = (await options.runtime().harness.snapshot(WorkspaceDoc, context))?.phase ?? 'code';
       const current = await authority().currentEnvironment();
       return [{ key: 'phase', version: `${phase}:${current?.n ?? 0}`, text: phaseAddendum(phase, current?.snapshot.variants?.phases?.[phase]) }];
+    } }, { name: 'machines offline', read: async input => {
+      const attached = options.runtime().attachments.list().filter(item => item.state !== 'detached').map(item => item.machineId);
+      return absenceAddenda(ctx.storage, attached, input.told, async machineId => (await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(machineId))?.label ?? machineId);
     } }, { name: 'approved scripts', read: async input => {
       // Each decision on a version this conversation submitted (approved, declined, changes asked, revoked), said once
       // per version and state, so it reaches the agent with its next request. A conversation is named by its workspace

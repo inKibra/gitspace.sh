@@ -85,8 +85,10 @@ export function standingFailure(id: string, conversations: LiveAgents['conversat
 /** What one rebuild reads to list the workspace's open items. `agents`: subagent names by conversation id;
  * `automationOf`: the automation whose message a request id names, null for any other; `setupApproval`: the scripts a
  * setup step's run waits on, and since when, null when it waits on none; `setupEnded`: when a setup step's run ended.
- * `repliedAt`: when the main agent last wrote: a setup that failed before has been dealt with or left, so it waits for
- * nobody, unless it still lacks a secret. */
+ * `setUpBefore`: whether that phase of a setup ever succeeded in the workspace, on any machine. `repliedAt`: when the
+ * main agent last wrote: a setup that failed before has been dealt with or left, so it waits for nobody, unless it still
+ * lacks a secret; nor does one that waited for a script before then, where the workspace was set up already: the agent
+ * went on without it, and only that machine's copy lacks it. */
 export interface WaitingSources {
   rootId: string;
   agents: ReadonlyMap<string, string>;
@@ -94,6 +96,7 @@ export interface WaitingSources {
   automationOf?(requestId: string): WaitingAutomation | null;
   setupApproval?(runId: string): { since: string; scripts: readonly WaitingScript[] } | null;
   setupEnded?(runId: string): string | null;
+  setUpBefore?(phase: string): boolean;
   repliedAt?: string | null;
   /** What the main conversation is stuck on (`standingFailure`). */
   failure: string | null;
@@ -140,7 +143,8 @@ export function workspaceWaiting(sources: WaitingSources): WorkspaceWaiting {
     const updatedAt = sources.attachments.find(attachment => attachment.attachmentId === machine.attachmentId)?.updatedAt ?? null;
     for (const step of machine.setup) {
       const approval = step.state === 'waiting-for-approval' && step.runId !== null ? sources.setupApproval?.(step.runId) : null;
-      if (approval?.scripts.length) items.push({
+      const wentOn = approval && sources.repliedAt != null && approval.since < sources.repliedAt && sources.setUpBefore?.(step.phase) === true;
+      if (approval?.scripts.length && !wentOn) items.push({
         kind: 'lifecycle-approval', key: `setup:${machine.machineId}:${step.phase}`, since: approval.since, ...cut(`${step.phase} waits for ${approval.scripts.map(script => script.fileName ?? script.label).join(', ')}`),
         conversation: { id: sources.rootId, agent: null }, phase: step.phase, ...scriptsShown(approval.scripts), machineId: machine.machineId,
       });

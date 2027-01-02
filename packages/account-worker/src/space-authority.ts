@@ -47,6 +47,7 @@ import { RuntimeGitCheckpointSchema, RuntimeSnapshotCommitInputSchema } from '@g
 import { RuntimeAttachmentReadyInputSchema, RuntimeAssignmentsInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeAttachmentDetachRequestInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeHeartbeatInputSchema, RuntimeDetachInputSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { CheckoutSourceFactsSchema, RuntimeAttachmentController, checkoutSource, layoutNeeds, machineCapabilities, type CheckoutSourceServices, type MachineWorkspaceAssignments, type RuntimeAttachmentControllerOptions } from './runtime-attachments.js';
+import { recordPresence } from './machine-absence.js';
 import { confirmMachinePresence, notifyLifecycleHolders, notifyMachines } from './machine-notices.js';
 import { hasSetupApprovals, recordSetupApprovals } from './setup-approvals.js';
 import { SpaceEnvironmentStore, type LostLifecycleHolder } from './space-environment.js';
@@ -95,9 +96,6 @@ const PortableLfsRetentionSchema = RetainedLfsSnapshotSchema.extend({ publicatio
 const PORTABLE_LFS_MAX_ATTEMPTS = 12;
 type RuntimeIdentity = Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>;
 
-/** How long a machine stays offline before its workspaces' conversations are told. */
-const OFFLINE_NOTICE_MS = 60_000;
-const OfflineMachinesSchema = z.record(z.string(), z.object({ since: z.number(), told: z.boolean() }));
 /** Each machine's newest connection state the relay reported, until this object's alarm applies it. */
 const PendingPresenceSchema = z.record(z.string(), z.boolean());
 /** The phases a machine runs when it sets up an attachment, in that order (`RuntimeCacheObservation.setup`). */
@@ -213,7 +211,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     // Issues are Chatter topics (docs/CHATTER-DESIGN.md §5.1): the workspace's own QA items are gone.
     this.ctx.storage.sql.exec('DROP TABLE IF EXISTS runtime_qa_items; DROP TABLE IF EXISTS runtime_qa_moved');
     // Owners of earlier releases have no handler: their wakes would fire forever.
-    this.ctx.storage.sql.exec("DELETE FROM runtime_alarms WHERE owner NOT IN ('runtime','lfs','presence','presence-notice','assignments','credit-settles','space-api','mailbox')");
+    this.ctx.storage.sql.exec("DELETE FROM runtime_alarms WHERE owner NOT IN ('runtime','lfs','presence','assignments','credit-settles','space-api','mailbox')");
     createCreditSettleTable(this.ctx.storage.sql);
     createWorkspaceMetadataTables(this.ctx.storage);
   }
@@ -266,7 +264,6 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const due = this.ctx.storage.sql.exec<{ owner: string; timestamp: number }>("SELECT owner, timestamp FROM runtime_alarms WHERE timestamp <= ? AND owner <> 'runtime'", Date.now()).toArray();
     await this.flushPortableLfs();
     if (due.some(row => row.owner === 'presence')) await this.applyPresence();
-    if (due.some(row => row.owner === 'presence-notice')) await this.noticeOfflineMachines();
     if (due.some(row => row.owner === 'assignments')) await this.publishMachineAssignments();
     if (due.some(row => row.owner === 'credit-settles')) await this.creditSettles.flush();
     if (due.some(row => row.owner === 'space-api')) await this.fireSpaceApiTimers();
@@ -504,13 +501,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     for (const [machineId, connected] of Object.entries(pending)) {
       if (!runtime.attachments.presence(RuntimeMachineIdSchema.parse(machineId), connected)) continue;
       runtime.publish();
-      // A deploy or network blip drops a machine for seconds: the conversation hears of an absence only once it lasts a
-      // minute, and of the return only after it heard of the absence.
-      const offline = await this.offlineMachines();
       if (!connected) {
-        offline[machineId] = { since: Date.now(), told: false };
-        await this.ctx.storage.put('presence.offline', offline);
-        await this.scheduleAlarm('presence-notice', Date.now() + OFFLINE_NOTICE_MS);
+        await recordPresence(this.ctx.storage, machineId, false);
         continue;
       }
       await runtime.machineReconnected();
@@ -521,39 +513,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
           console.error(JSON.stringify({ event: 'parked_setup_failed', machineId, message: error instanceof Error ? error.message : String(error) }));
         }));
       }
-      const entry = offline[machineId];
-      delete offline[machineId];
-      await this.ctx.storage.put('presence.offline', offline);
-      if (entry?.told) await runtime.notice(`Machine ${await this.machineLabel(machineId)} is back online; commands can run on it again.`);
-      // Back before its absence was told: its notice is no longer due.
-      else if (entry) await this.scheduleOfflineNotice(offline);
+      await recordPresence(this.ctx.storage, machineId, true);
     }
-  }
-
-  private async offlineMachines(): Promise<Record<string, { since: number; told: boolean }>> {
-    return OfflineMachinesSchema.catch({}).parse(await this.ctx.storage.get('presence.offline') ?? {});
-  }
-
-  /** Tells the conversation about machines offline for a minute; a later one re-arms the alarm. */
-  private async noticeOfflineMachines(): Promise<void> {
-    const offline = await this.offlineMachines();
-    const now = Date.now();
-    const due = Object.entries(offline).filter(([, entry]) => !entry.told && entry.since + OFFLINE_NOTICE_MS <= now);
-    if (due.length) {
-      const runtime = await this.getRuntime(await this.ctx.storage.get('runtime.identity'));
-      for (const [machineId, entry] of due) {
-        await runtime.notice(`Machine ${await this.machineLabel(machineId)} went offline. Commands on it fail until it reconnects; attach another machine if this work cannot wait.`);
-        entry.told = true;
-      }
-      await this.ctx.storage.put('presence.offline', offline);
-    }
-    await this.scheduleOfflineNotice(offline);
-  }
-
-  /** The presence alarm is due at the next untold absence's notice, and cleared when none is left. */
-  private scheduleOfflineNotice(offline: z.infer<typeof OfflineMachinesSchema>): Promise<void> {
-    const next = Math.min(...Object.values(offline).filter(entry => !entry.told).map(entry => entry.since + OFFLINE_NOTICE_MS));
-    return this.scheduleAlarm('presence-notice', Number.isFinite(next) ? next : null);
   }
 
   private async machineLabel(machineId: string): Promise<string> {

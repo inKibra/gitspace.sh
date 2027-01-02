@@ -1,6 +1,7 @@
 import { TRANSCRIPT_CACHE_ROWS, type ExecutionBlock, type TranscriptRow, type TransportBlock } from '@gitspace/blocks';
 import { Button } from '@gitspace/ui';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { PresenceRow } from './chat/PresenceRow.js';
 import { ToolGroup, toolRuns, type GroupCall } from './chat/ToolGroup.js';
 import { TranscriptItemView, type TranscriptItemState, type TranscriptReadingPosition } from './chat/TranscriptItemView.js';
 import { TransportNotice, type TurnTranscriptProps } from './chat/TurnTranscript.js';
@@ -57,6 +58,7 @@ const viewStates = new WeakMap<object, ViewState>();
 
 function estimateHeight(row: DisplayRow): number {
   if (row.tools) return 52;
+  if (row.rows.length > 1) return 26;
   const item = row.rows[0]!.item;
   if (item.type === 'ask' && item.status === 'pending') return 280;
   if (item.type === 'workspace-report') return 26;
@@ -166,8 +168,7 @@ function TranscriptWindow({ history, transport, onAnswer, inline = false, viewKe
     const breaks = dayBreaks([...turnAt].map(([id, at]) => ({ id, at })));
     let previousTurn: string | null = null;
     return runs.map((run): DisplayRow => {
-      const rows = run.tools ? run.entries : [run.entry];
-      const first = rows[0]!;
+      const rows = run.entries, first = rows[0]!;
       const opensTurn = first.turnId !== previousTurn;
       previousTurn = first.turnId;
       const divider = opensTurn ? breaks.get(first.turnId) : undefined;
@@ -457,7 +458,8 @@ function TranscriptWindow({ history, transport, onAnswer, inline = false, viewKe
         return [{ block: full ?? member.item, complete: full !== null, error: complete.error, onRetry: () => contentCache.retry(member) }];
       });
       body = <ToolGroup calls={calls} state={state} onStateChange={(patch) => onStateChange(row.id, { ...state, ...patch })} />;
-    } else {
+    } else if (row.rows.length > 1) body = <PresenceRow items={row.rows.map(({ item }) => item)} />;
+    else {
       const member = row.rows[0]!;
       const complete = member.truncated ? contentCache.get(member) : { item: member.item };
       // A compaction row draws its preview while its summary is not loaded.

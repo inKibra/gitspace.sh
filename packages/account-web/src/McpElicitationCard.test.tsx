@@ -179,7 +179,7 @@ it('the call shows first, then a card per request it made in the order the serve
   const read = (id: string): TranscriptItem => ({ id: `main:tool:${id}`, type: 'tool-call', toolCallId: id, tool: 'read', status: 'done', args: {} });
   const cards: QuestionCards = { questions: [first], request: async () => ({ control }), answer: async () => undefined };
   const runs = toolRuns([read('read-1'), block, read('read-2')].map(item => ({ item, turnId: 'turn-1' })), cards);
-  expect(runs.map(run => run.tools ? run.entries.map(entry => entry.item.id) : run.entry.item.id)).toEqual([['main:tool:read-1'], 'main:tool:call-1', ['main:tool:read-2']]);
+  expect(runs.map(({ tools, entries }) => [tools, entries.map((entry) => entry.item.id)])).toEqual([[true, ['main:tool:read-1']], [false, ['main:tool:call-1']], [true, ['main:tool:read-2']]]);
 });
 
 it('a call no server paused stays a plain tool call', async () => {

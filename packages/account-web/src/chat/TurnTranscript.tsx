@@ -3,6 +3,7 @@ import type { PendingAskAnswer } from '@gitspace/protocol';
 import { Fragment, useContext, type ReactNode } from 'react';
 import { QuestionCardsContext } from '../QuestionCards.js';
 import { SideAgents } from './ExecutionCard.js';
+import { PresenceRow } from './PresenceRow.js';
 import { ToolGroup, toolRuns } from './ToolGroup.js';
 import { TranscriptItemView } from './TranscriptItemView.js';
 import { dayBreaks, DayDivider, fullTime, itemAt } from './time.js';
@@ -45,7 +46,8 @@ export function TurnTranscript({ turns, transport, onAnswer, tail, payer }: Turn
           {turn.user ? <TranscriptItemView item={turn.user} active={false} /> : null}
           {toolRuns(turn.items.flatMap((item) => item.type !== 'message' || item.role !== 'user' ? [{ item, turnId: turn.id }] : []), cards).map((run) => run.tools
             ? <ToolGroup calls={run.entries.flatMap(({ item }) => item.type === 'tool-call' ? [{ block: item, complete: true }] : [])} key={run.entries[0]!.item.id} />
-            : <TranscriptItemView item={run.entry.item} active={turn.status === 'running'} onAnswer={onAnswer} key={run.entry.item.id} />)}
+            : run.entries.length > 1 ? <PresenceRow items={run.entries.map(({ item }) => item)} key={run.entries[0]!.item.id} />
+            : run.entries.map(({ item }) => <TranscriptItemView item={item} active={turn.status === 'running'} onAnswer={onAnswer} key={item.id} />))}
           {turn.sideAgents.length ? <SideAgents agents={turn.sideAgents} /> : null}
           {index === turns.length - 1 ? payer : null}
         </article>

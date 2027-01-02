@@ -38,6 +38,13 @@ describe('what a workspace is doing', () => {
     expect(list.filter((work) => shows(work, 'waiting'))).toHaveLength(2);
   });
 
+  it('runs on while something of it waits for the person, and counts as both', () => {
+    const list = works([item('till', 'green'), item('oven', 'orange'), item('menu', 'green', { summary: { freshness: 'stale' } })], [line('till', 'approval', 'May it run 10-printer.sh?'), line('oven', 'question', 'Which one?'), line('menu', 'approval', 'May it run it?')]);
+    expect(list.map(({ state, runs }) => [state, runs])).toEqual([['needs', true], ['needs', false], ['needs', false]]);
+    expect(list.filter((work) => shows(work, 'running')).map((work) => work.item.id)).toEqual(['till']);
+    expect(list.filter((work) => shows(work, 'needs'))).toHaveLength(3);
+  });
+
   it('is named by its goal, its Review Guide, its pull request, what a person asked, then its name', () => {
     const named = (summary: Partial<SidebarSpaceSummary>, pulls: readonly LinkedPullRequest[] = []) => works([item('till-v2', 'blue', { summary })], [], { 'till-v2': pulls })[0]?.title;
     const goal = { title: 'Pay by card', emoji: null, met: 0, ready: 0, total: 3, step: null }, asked = { by: 'maya', text: 'Can we take cards?' };

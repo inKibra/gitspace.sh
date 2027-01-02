@@ -49,7 +49,7 @@ import { useMachineRefusals } from './machine-refusals.js';
 import { ProjectPermissionContext } from './project-permission.js';
 import { typing } from './board/beside.js';
 import { WorkBoard, type Destination, type RowPlace } from './board/WorkBoard.js';
-import { onlyMine, StateChip, type StackLine } from './board/WorkCard.js';
+import { onlyMine, WorkChips, type StackLine } from './board/WorkCard.js';
 import { byWork, landing, readWorkFilter, runsOf, sinceText, shows, storeWorkFilter, workOf, type Standing, type Work, type WorkFilter } from './board/work.js';
 import { BoardHeader, BoardRailButton } from './board/BoardView.js';
 import { SidebarEdge } from './board/Edge.js';
@@ -485,7 +485,7 @@ function WorkspaceRow({ work, now, project, inset, fold, dimmed, kin, selected, 
       <span aria-hidden className="pointer-events-none absolute inset-y-1 w-0.5 rounded-full" style={{ left: Math.max(inset - 6, 0), background: tone, boxShadow: `0 0 8px color-mix(in oklab, ${tone} 60%, transparent)` }} />
     </> : null}
     <span className="relative flex min-h-[18px] min-w-0 items-center gap-1.5 text-[11.5px] text-muted-foreground" data-freshness={freshness}>
-      {archived ? <ArchiveGlyph size={13} strokeWidth={1.5} /> : <StateChip chip={work.chip} small />}
+      {archived ? <ArchiveGlyph size={13} strokeWidth={1.5} /> : <WorkChips work={work} small />}
       {project === null ? null : <span className="min-w-0 truncate">{project}</span>}
       {flags}
       <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">{renaming || target || !handled || archived || onlyMine(item) ? null : <HandleChips holders={item.handleHolders} />}{work.since ? <span className="tabular-nums">{sinceText(work.since, now)}</span> : null}</span>
@@ -499,7 +499,7 @@ function WorkspaceRow({ work, now, project, inset, fold, dimmed, kin, selected, 
   </>;
   return <SidebarMenuSubItem data-workspace={shortcutSection ? undefined : item.id} data-workspace-shortcut={shortcutSection ? item.id : undefined} data-shortcut-section={shortcutSection} data-relation={kin} data-card={shortcutSection ? undefined : item.id} className="data-[peeked]:rounded-[10px] data-[peeked]:shadow-[inset_0_0_0_1.5px_#6B97FF]">
     {renaming ? <div className={className} style={style}>{body}</div>
-      : <button type="button" aria-label={`${work.chip.label}: ${work.says}, ${item.name}`} aria-current={selected && !target ? 'page' : undefined} title={peeks && !target ? undefined : title} aria-description={summary?.detail ?? undefined} data-pick={target?.role}
+      : <button type="button" aria-label={`${work.runs ? 'Running, ' : ''}${work.chip.label}: ${work.says}, ${item.name}`} aria-current={selected && !target ? 'page' : undefined} title={peeks && !target ? undefined : title} aria-description={summary?.detail ?? undefined} data-pick={target?.role}
         draggable={drag?.draggable} onDragStart={drag ? (event) => { event.dataTransfer.setData('text/plain', item.id); drag.start(); } : undefined}
         onDragOver={drag ? (event) => event.preventDefault() : undefined} onDrop={drag ? (event) => { event.preventDefault(); drag.drop(); } : undefined} onDragEnd={drag?.end}
         onMouseEnter={() => onHover(item.id)} onMouseLeave={() => onHover(null)} onFocus={() => onHover(item.id)} onBlur={() => onHover(null)} onClick={onClick}
@@ -993,8 +993,8 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const fold = (label: string, count: number, open: boolean, onToggle: () => void): ReactNode => <button type="button" aria-expanded={open} onClick={onToggle} className="flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left text-[12.5px] text-muted-foreground hover:bg-hover hover:text-foreground"><ArchiveGlyph size={14} strokeWidth={1.5} /><span>{label}</span><span className="tabular-nums">{count}</span></button>;
   // A short window has no room to hold these above the phases: they scroll away with the list.
   const shortcuts = starredItems.length || recentItems.length ? <div data-sidebar-sticky-shortcuts className="sticky top-0 z-20 flex max-h-[38vh] shrink-0 flex-col gap-1 overflow-y-auto border-b border-border bg-background pb-1.5 shadow-[0_6px_14px_-6px_rgba(0,0,0,0.45)] [@media(max-height:600px)]:static [@media(max-height:600px)]:max-h-none">
-    {starredItems.length ? <section aria-label="Starred"><h3 className="px-2 pb-0.5 pt-1 text-[12px] font-semibold text-muted-foreground">Starred</h3><ul>{starredItems.flatMap((item) => { const work = workById.get(item.id); return work ? [row(work, { shortcut: 'starred' })] : []; })}</ul></section> : null}
-    {recentItems.length ? <section aria-label="Recent"><div className="flex items-center justify-between px-2 pb-0.5 pt-1"><h3 className="text-[12px] font-semibold text-muted-foreground">Recent</h3>
+    {starredItems.length ? <section aria-label="Starred"><h3 className="sticky top-0 z-10 bg-background px-2 pb-0.5 pt-1 text-[12px] font-semibold text-muted-foreground">Starred</h3><ul>{starredItems.flatMap((item) => { const work = workById.get(item.id); return work ? [row(work, { shortcut: 'starred' })] : []; })}</ul></section> : null}
+    {recentItems.length ? <section aria-label="Recent"><div className="sticky top-0 z-10 flex items-center justify-between bg-background px-2 pb-0.5 pt-1"><h3 className="text-[12px] font-semibold text-muted-foreground">Recent</h3>
       <select aria-label="Recent sessions limit" value={recentState.limit} onChange={(event) => { const next = RECENT_LIMIT_OPTIONS.find((count) => count === Number(event.target.value)); if (next) setRecentLimit(next); }} className="h-5 rounded bg-transparent px-1 text-[11px] text-muted-foreground hover:bg-hover hover:text-foreground focus:outline-none">
         {RECENT_LIMIT_OPTIONS.map((count) => <option key={count} value={count}>Last {count}</option>)}
       </select></div><ul>{recentItems.flatMap((item) => { const work = workById.get(item.id); return work ? [row(work, { shortcut: 'recent' })] : []; })}</ul></section> : null}

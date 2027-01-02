@@ -29,7 +29,7 @@ import { commentExcerpt } from '@gitspace/protocol-runtime/comments';
 import { slackNotifyThreadMilestoneBestEffort } from './slack-app.js';
 import { projectWatchHooks, reconcileProjectWatch } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, automationOf, automationTurnHooks, reconcileAutomationTurns } from './automation-turns.js';
-import { setupApproval, setupEnded } from './setup-approvals.js';
+import { setUpBefore, setupApproval, setupEnded } from './setup-approvals.js';
 import { lastWords } from './last-words.js';
 import { assistantTurnChanged } from './assistant-thread.js';
 import { notifyMachines } from './machine-notices.js';
@@ -303,6 +303,7 @@ export async function createAccountWorkspaceRuntime(
     automationOf: requestId => automationOf(ctx.storage, requestId),
     setupApproval: runId => setupApproval(ctx.storage, runId),
     setupEnded: runId => setupEnded(ctx.storage, runId),
+    setUpBefore: phase => setUpBefore(ctx.storage, phase),
     personPrompted: watch.personPrompted,
     snapshotChanged: machineIds => {
       // The fleet catalog holds the new checkpoint before any machine hears of it: a machine-wide read offering the one

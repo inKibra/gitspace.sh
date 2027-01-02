@@ -18,6 +18,8 @@ import { GhostAskCall } from '../ghost/GhostAskCall.js';
 import { AuthorFace } from './author.js';
 import { AutomationCard, CompactionRow, EventCard, Notice, NoticeRow, OutsideSyncRow, parseOutsideSyncNotice, PERMISSION_BADGE, WorkspaceReportRow } from './EventCards.js';
 import { Execution, SideAgents } from './ExecutionCard.js';
+import { presenceOf } from './presence.js';
+import { PresenceRow } from './PresenceRow.js';
 import { MessageAttachments, MessageFiles, RichContent, userMessageMarkdown } from './RichContent.js';
 import { ToolCall } from './ToolCall.js';
 import { ScriptSubmitCall } from './ScriptSubmitCall.js';
@@ -146,7 +148,7 @@ export function TranscriptItemView({ item, active, onAnswer, state, onStateChang
     case 'interruption': {
       if (item.reason === 'machine') {
         const automation = item.title === 'GitHub' ? parseAutomationMessage(item.detail ?? '') : null;
-        return automation ? <AutomationCard message={automation} delivery="notice" at={item.at} /> : <NoticeRow item={item} />;
+        return automation ? <AutomationCard message={automation} delivery="notice" at={item.at} /> : presenceOf(item) ? <PresenceRow items={[item]} /> : <NoticeRow item={item} />;
       }
       if (item.reason === 'event') return item.kind === 'machine-ready' ? <NoticeRow item={item} /> : <EventCard item={item} />;
       if (item.reason === 'compacted') return <CompactionRow item={item} state={state} onStateChange={onStateChange} />;

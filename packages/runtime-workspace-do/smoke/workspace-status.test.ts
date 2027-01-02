@@ -151,6 +151,18 @@ test('a setup that waits for a script is an open item of its machine, asked by n
   expect(read([{ ...failed[0]!, error: 'Required environment secret RECEIPT_KEY is missing' }], '2026-11-24T09:00:00.000Z').items).toHaveLength(1);
 });
 
+test('a setup that waits for a script stops asking once the agent went on in a workspace that was set up before', () => {
+  const script = { hash: `sha256:${'c'.repeat(64)}`, label: 'Printer', fileName: '10-printer.sh', phase: 'workspace/materialize' };
+  const asks = (repliedAt: string | null, before: boolean) => workspaceWaiting({
+    rootId: 'main', agents: new Map(), questions: [], failure: null, attachments: [], conflicts: [], repliedAt, setUpBefore: phase => before && phase === 'workspace/materialize',
+    machines: RuntimeWorkspaceStatusSchema.shape.machines.parse([{ machineId: 'laptop', attachmentId: 'b', generation: 1, online: true, ready: false, sync: { lastSyncAt: null, unsent: null, unapplied: false, problem: null, conflicts: [] }, setup: [{ phase: 'workspace/materialize', state: 'waiting-for-approval', runId: 'run-1', error: null }] }]),
+    setupApproval: () => ({ since: '2026-12-28T18:14:00.000Z', scripts: [script] }),
+  }).items.length;
+  expect(asks('2026-12-28T19:00:00.000Z', true)).toBe(0);
+  // Until the agent goes on, and wherever nothing was ever set up, somebody has to approve it.
+  expect([asks('2026-12-28T18:00:00.000Z', true), asks(null, true), asks('2026-12-28T19:00:00.000Z', false)]).toEqual([1, 1, 1]);
+});
+
 test('the plan step is the active step of the plan in effect; none without an approved plan', () => {
   const step = (id: string, status: 'pending' | 'active' | 'completed') => ({ id, title: `Step ${id}`, detail: '', where: [], requirementIds: [], status });
   expect(workspacePlanStep({ status: 'approved', steps: [step('a', 'completed'), step('b', 'active'), step('c', 'pending')] })).toEqual({ index: 2, count: 3, title: 'Step b' });

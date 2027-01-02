@@ -7,7 +7,7 @@ import { HandleChips, useHandle } from '../handle.js';
 import { PHASE_LABEL } from '../GitSpaceShell.js';
 import { LabelText, PrChips, StackMarker } from '../sidebar/parts.js';
 import type { StackPosition } from '../sidebar/StackChain.js';
-import { pullSays, sinceText, type Work, type WorkChip } from './work.js';
+import { pullSays, sinceText, STATE_CHIP, type Work, type WorkChip } from './work.js';
 import { WorkPicture } from './WorkPicture.js';
 
 const TONE: Record<WorkChip['tone'], string | null> = { question: badgeColors.orange, approval: badgeColors.violet, review: badgeColors.blue, stuck: badgeColors.red, running: badgeColors.green, still: null };
@@ -19,6 +19,11 @@ export function StateChip({ chip, small = false }: { chip: WorkChip; small?: boo
     style={tone ? { color: `color-mix(in oklab, ${tone} 75%, var(--foreground))`, background: `color-mix(in oklab, ${tone} 13%, transparent)` } : undefined}>
     {chip.tone === 'running' ? <span aria-hidden className="size-1.5 rounded-full bg-current motion-safe:animate-pulse" /> : null}{chip.label}
   </span>;
+}
+
+/** That a workspace runs, where something of it waits for somebody meanwhile, then what it is doing. */
+export function WorkChips({ work, small = false }: { work: Work; small?: boolean }) {
+  return <>{work.runs ? <StateChip chip={STATE_CHIP.running} small={small} /> : null}<StateChip chip={work.chip} small={small} /></>;
 }
 
 /** Held by the person looking and nobody else: a card and a row then say nothing of it. */
@@ -54,7 +59,7 @@ export function WorkCard({ work, now, project, stack, menu, volume, lifted, kin,
   const says = work.pulls[0] ? pullSays(work.pulls[0], item.summary?.pulls ?? []) : [];
   return <div className={`flex min-w-0 flex-col rounded-[14px] border px-3.5 pb-2.5 pt-3 transition-[border-color,opacity] duration-150 ${needs ? 'border-foreground/20 bg-card shadow-[0_8px_20px_-14px_rgba(0,0,0,0.35)]' : state === 'running' ? 'border-border bg-card' : 'border-border'} ${kin ? 'border-dashed border-foreground/45' : 'hover:border-foreground/35'} ${lifted ? 'opacity-30' : ''}`}>
     <div className="mb-2 flex min-w-0 items-center gap-2">
-      <StateChip chip={work.chip} />
+      <WorkChips work={work} />
       {item.starred ? <Star01 width={12} height={12} strokeWidth={2} className="shrink-0 fill-amber-400 text-amber-500" aria-label="Starred" /> : null}
       <span className="ml-auto shrink-0 text-[12px] tabular-nums text-muted-foreground transition-opacity [@media(hover:hover)]:group-focus-within/work:opacity-0 [@media(hover:hover)]:group-hover/work:opacity-0">{work.since ? `${state === 'running' || state === 'waiting' ? 'since ' : ''}${sinceText(work.since, now)}` : null}</span>
       <span className="absolute right-2 top-2.5 flex size-7 items-center justify-center opacity-0 transition-opacity group-focus-within/work:opacity-100 group-hover/work:opacity-100 [@media(hover:none)]:relative [@media(hover:none)]:inset-auto [@media(hover:none)]:-mr-2 [@media(hover:none)]:opacity-100">{menu}</span>
@@ -99,7 +104,7 @@ export function StandingCard({ work, now, agent, project, menu, volume, lifted, 
       {agent ? <Cube01 width={13} height={13} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted-foreground" /> : <Pin01 width={12} height={12} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted-foreground" />}
       <h3 className="min-w-0 truncate text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">{agent ? 'Project agent' : work.title}</h3>
       {project === null || needs ? null : <span className="max-w-[45%] shrink truncate text-[12px] text-muted-foreground">{project}</span>}
-      <span className="ml-auto flex shrink-0 items-center gap-1.5">{state === 'standing' ? null : <StateChip chip={work.chip} small />}{at ? <span className="text-[11.5px] tabular-nums text-muted-foreground">{sinceText(at, now)}</span> : null}{volume}
+      <span className="ml-auto flex shrink-0 items-center gap-1.5">{state === 'standing' ? null : <WorkChips work={work} small />}{at ? <span className="text-[11.5px] tabular-nums text-muted-foreground">{sinceText(at, now)}</span> : null}{volume}
         <span className="relative -mr-1.5 flex size-6 items-center justify-center opacity-0 group-focus-within/work:opacity-100 group-hover/work:opacity-100 [@media(hover:none)]:opacity-100">{menu}</span></span>
     </div>
     {needs ? <><p className="mb-1.5 mt-0.5 line-clamp-2 text-[13.5px] font-medium leading-[1.35] text-foreground">{work.says}</p><CardActs work={work} onAct={onAct} /></>

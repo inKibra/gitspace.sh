@@ -20,6 +20,7 @@ import { computer } from './machines.js';
 import { Result } from 'better-result';
 import { z } from 'zod';
 import worker, { SpaceAuthorityDO, UserRelayDO } from '../src/index.js';
+import { absenceAddenda } from '../src/machine-absence.js';
 
 const rootKey = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const machineKey = Uint8Array.from({ length: 32 }, (_, index) => 100 + index);
@@ -384,7 +385,7 @@ describe('machine-wide assignments', () => {
   });
 });
 
-describe('machine notices', () => {
+describe('a machine that is away', () => {
   /** The notices in the workspace's main conversation, as its transcript shows them. */
   async function notices(workspaceId: string): Promise<string[]> {
     const response = await space(workspaceId).runtimeTranscript({ projectId, workspaceId }, 'ndjson');
@@ -394,50 +395,36 @@ describe('machine notices', () => {
     });
   }
 
-  it('tells the conversation of an absence only once it lasts a minute, then of the return', async () => {
-    const workspace = await attachedWorkspace('notice-offline');
+  it('tells an agent of an absence once it lasts a minute, then of the return, once each however often the machine came and went, and writes nothing meanwhile', async () => {
+    const workspace = await attachedWorkspace('absence-told'), told: Record<string, string> = {};
     /** The relay's report, once the workspace's alarm has applied it. */
     const report = async (connected: boolean) => {
       await space(workspace.workspaceId).runtimeMachinePresence(machineId, connected);
       await eventually(async () => await runInDurableObject(space(workspace.workspaceId), async (_instance, state) => await state.storage.get('presence.pending') === undefined));
     };
+    /** What a request `later` adds to the conversation. */
+    const request = async (later = 0) => await runInDurableObject(space(workspace.workspaceId), async (_instance, state) => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + later);
+      const added = (await absenceAddenda(state.storage, [machineId], told, async () => 'Desktop')).filter(({ key, version }) => told[key] !== version);
+      clock.mockRestore();
+      for (const { key, version } of added) told[key] = version;
+      return added.map(({ text }) => text);
+    });
+    const offline = 'Machine Desktop is offline. Commands on it fail until it reconnects; attach another machine if this work cannot wait.', back = 'Machine Desktop is back online; commands can run on it again.';
     await report(true);
-    // A blip: offline and back within the minute says nothing.
     await report(false);
+    expect(await request()).toEqual([]);
     await report(true);
+    expect(await request(61_000)).toEqual([]);
+    await report(false);
+    expect([await request(61_000), await request(61_000)]).toEqual([[offline], []]);
+    // Back and gone again before the next request: nothing is new.
+    await report(true);
+    await report(false);
+    expect(await request()).toEqual([]);
+    await report(true);
+    expect([await request(), await request()]).toEqual([[back], []]);
     expect(await notices(workspace.workspaceId)).toEqual([]);
-    await report(false);
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
-    await runDurableObjectAlarm(space(workspace.workspaceId));
-    clock.mockRestore();
-    await report(true);
-    expect(await notices(workspace.workspaceId)).toEqual([
-      'Machine Desktop went offline. Commands on it fail until it reconnects; attach another machine if this work cannot wait.',
-      'Machine Desktop is back online; commands can run on it again.',
-    ]);
-  });
-
-  it('a machine that returns through the relay after its absence was told is reported back, and fleet reads still answer', async () => {
-    const workspace = await attachedWorkspace('notice-relay-return');
-    const first = await connect();
-    await eventually(async () => await attachmentOnline(workspace.workspaceId) === true);
-    first.close(1000, 'host stopped');
-    await eventually(async () => await attachmentOnline(workspace.workspaceId) === false);
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
-    await runDurableObjectAlarm(space(workspace.workspaceId));
-    clock.mockRestore();
-    await connect();
-    // The workspace names the machine in its notice while the relay's presence pass waits for that workspace.
-    await eventually(async () => (await notices(workspace.workspaceId)).includes('Machine Desktop is back online; commands can run on it again.'));
-    expect(await machineState()).toBe('online');
-  });
-
-  it('holds no wake for a blip it will never tell', async () => {
-    const workspace = await attachedWorkspace('notice-blip');
-    await space(workspace.workspaceId).runtimeMachinePresence(machineId, true);
-    await space(workspace.workspaceId).runtimeMachinePresence(machineId, false);
-    await space(workspace.workspaceId).runtimeMachinePresence(machineId, true);
-    expect(await runInDurableObject(space(workspace.workspaceId), (_instance, state) => state.storage.sql.exec("SELECT owner FROM runtime_alarms WHERE owner='presence-notice'").toArray())).toEqual([]);
   });
 
   it('applies a return the relay reports before the absence was applied', async () => {

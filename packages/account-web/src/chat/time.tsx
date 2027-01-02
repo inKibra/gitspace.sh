@@ -29,10 +29,14 @@ export function dayLabel(date: Date, now = new Date()): string {
   return (date.getFullYear() === now.getFullYear() ? LONG_DAY : LONG_DAY_YEAR).format(date);
 }
 
-/** '18:48' today, 'Nov 4 · 18:48' on another day. */
+/** 'Nov 4', with the year when it is not `now`'s. */
+export function shortDay(date: Date, now = new Date()): string {
+  return (date.getFullYear() === now.getFullYear() ? SHORT_DAY : SHORT_DAY_YEAR).format(date);
+}
+
+/** '18:48' on the day of `now`, 'Nov 4 · 18:48' on another. */
 export function shortTime(date: Date, now = new Date()): string {
-  if (sameDay(date, now)) return CLOCK.format(date);
-  return `${(date.getFullYear() === now.getFullYear() ? SHORT_DAY : SHORT_DAY_YEAR).format(date)} · ${CLOCK.format(date)}`;
+  return sameDay(date, now) ? CLOCK.format(date) : `${shortDay(date, now)} · ${CLOCK.format(date)}`;
 }
 
 /** 'Wednesday, November 4, 2026 at 18:48', for hover titles; `at` is an ISO time or epoch milliseconds. */

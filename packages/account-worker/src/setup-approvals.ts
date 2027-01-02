@@ -32,6 +32,11 @@ export function setupEnded(storage: DurableObjectStorage, runId: string): string
   return row?.ended ?? null;
 }
 
+/** Whether `phase` of a setup ever succeeded in this workspace, on any machine. */
+export function setUpBefore(storage: DurableObjectStorage, phase: string): boolean {
+  return storage.sql.exec("SELECT 1 FROM lifecycle_runs WHERE json_extract(data,'$.phase')=? AND json_extract(data,'$.status')='succeeded' LIMIT 1", phase).toArray().length > 0;
+}
+
 /** Whether a setup step here waited for scripts when it was last looked at. */
 export function hasSetupApprovals(storage: DurableObjectStorage): boolean {
   return storage.sql.exec('SELECT 1 FROM setup_approvals LIMIT 1').toArray().length > 0;
