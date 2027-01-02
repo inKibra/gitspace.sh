@@ -1,3 +1,5 @@
 # Findings of the secret scan that are made up, by fingerprint, each with why.
 # The test makes this RSA key anew every time it runs; the line only builds its PEM frame.
 7abb3965b0259511a497202c4070aceb5ce65d0e:packages/account-worker/test/pull-request-threads.test.ts:private-key:99
+# A made-up client secret, in the form of a token an app signs for Apple: the pretend Apple takes any.
+b6be83b65f765ac66d9baa9d661b267223394bc6:packages/pretend-sign-in/test/sign-in.test.ts:generic-api-key:145
