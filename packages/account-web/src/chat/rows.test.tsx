@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { PresenceRow } from './PresenceRow.js';
-import { toolRuns } from './ToolGroup.js';
+import { duration, toolRuns } from './ToolGroup.js';
 import { TranscriptItemView } from './TranscriptItemView.js';
 
 function html(item: TranscriptItem): string {
@@ -167,6 +167,7 @@ describe('turns that are not the person\'s or the agent\'s', () => {
     const page = new DOMParser().parseFromString(renderToStaticMarkup(<PresenceRow items={runs[0]?.entries.map(({ item }) => item) ?? []} />), 'text/html');
     expect(page.querySelector('summary')?.textContent).toBe('Desktop is offline · 3 times since Nov 3');
     expect([...page.querySelectorAll('li')].map((row) => row.textContent)).toEqual(['until Nov 3 · 05:23', 'Nov 3 · 06:27 – 06:4417m', 'since Nov 4 · 20:56']);
+    expect([duration(11.5 * 3_600_000), duration(48 * 3_600_000), duration(211 * 3_600_000)]).toEqual(['11h 30m', '2d', '8d 19h']);
     // One alone is that line, without what was written for the agent.
     expect(text(said('e', false, local(5, 8, 0)).item)).toContain('Desktop is back online');
     expect(text(said('e', false, local(5, 8, 0)).item)).not.toContain('commands');

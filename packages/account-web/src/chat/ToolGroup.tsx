@@ -91,8 +91,9 @@ export function duration(ms: number): string {
     const rest = Math.round(seconds % 60);
     return rest ? `${Math.floor(seconds / 60)}m ${rest}s` : `${Math.floor(seconds / 60)}m`;
   }
-  const minutes = Math.round((seconds % 3600) / 60);
-  return minutes ? `${Math.floor(seconds / 3600)}h ${minutes}m` : `${Math.floor(seconds / 3600)}h`;
+  const minutes = Math.round((seconds % 3600) / 60), hours = Math.floor(seconds / 3600);
+  if (hours >= 24) return hours % 24 ? `${Math.floor(hours / 24)}d ${hours % 24}h` : `${hours / 24}d`;
+  return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
 }
 
 /** Ticks at a round step that gives at most six labels over the span. */
