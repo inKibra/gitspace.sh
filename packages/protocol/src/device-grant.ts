@@ -753,7 +753,7 @@ export function requiredCapability(procedurePath: string, kind: 'query' | 'mutat
   if (procedurePath === 'runtime.session' || procedurePath === 'runtime.services' || procedurePath === 'mcp.tools.call') return 'rpc.read';
   if (procedurePath.startsWith('machine.image.') && kind === 'mutation') return 'deployment.control';
   if (procedurePath.startsWith('machine.') && kind === 'mutation') return 'fleet.control';
-  if ((procedurePath.startsWith('devices.') && kind === 'mutation') || procedurePath === 'people.revoke' || procedurePath === 'people.cutOff' || procedurePath === 'people.signInLink' || procedurePath === 'team.join.set' || procedurePath === 'team.join.admit') return 'devices.manage';
+  if ((procedurePath.startsWith('devices.') && kind === 'mutation') || procedurePath === 'people.revoke' || procedurePath === 'people.cutOff' || procedurePath === 'people.disconnectApps' || procedurePath === 'people.signInLink' || procedurePath === 'team.join.set' || procedurePath === 'team.join.admit') return 'devices.manage';
   if (procedurePath.startsWith('deployment.') && kind === 'mutation') return 'deployment.control';
   return kind === 'mutation' ? 'rpc.write' : 'rpc.read';
 }
@@ -773,8 +773,8 @@ export function deviceCanAdminister(device: { kind: DeviceKind; scope: DeviceSco
 
 /** Additional authorization; ordinary mutation capability is still required. */
 export function requiredAdministrativeCapability(path: string, input?: unknown): 'account.admin' | 'lifecycle.control' | null {
-  if (['providers.apiKey.set', 'providers.credits.enable', 'providers.logout', 'providers.account.disable', 'providers.account.enable', 'providers.account.remove', 'providers.login.start', 'providers.login.events', 'providers.login.respond', 'providers.login.cancel', 'inference.create', 'inference.update', 'inference.delete', 'inference.assign', 'inspector.workflow.waiveGate', 'inspector.rubric.appendJudgment',
-    'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.cancel', 'github.request.record', 'github.installation.confirm', 'github.installation.uninstall', 'github.uninstalled.dismiss', 'github.removed.clear', 'github.person.set',
+  if (['providers.apiKey.set', 'providers.keys.list', 'providers.keys.replace', 'providers.keys.remove', 'providers.credits.enable', 'providers.logout', 'providers.account.disable', 'providers.account.enable', 'providers.account.remove', 'providers.login.start', 'providers.login.events', 'providers.login.respond', 'providers.login.cancel', 'inference.create', 'inference.update', 'inference.delete', 'inference.assign', 'inspector.workflow.waiveGate', 'inspector.rubric.appendJudgment',
+    'github.app.start', 'github.app.rotateKey', 'github.app.remove', 'github.install.start', 'github.request.cancel', 'github.request.record', 'github.installation.confirm', 'github.installation.uninstall', 'github.uninstalled.dismiss', 'github.removed.clear', 'github.person.set',
     'slack.credentials.set', 'slack.install', 'slack.disconnect', 'slack.channels.set', 'slack.channels.remove', 'slack.assistantView.set', 'slack.model.set',
     'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect',
     'people.setAccountRole', 'people.remove', 'people.left.leaveWorkspaces', 'people.left.leaveProject', 'people.left.deleteStored', 'people.signInLink', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join', 'projects.members.followGitHub',
@@ -790,7 +790,7 @@ const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
   // Which repository on GitHub is a project's, and whom a removal keeps out: who joins with GitHub follows from it.
   'team.repositories.confirm': true, 'team.repositories.decide': true, 'team.join.settle': true,
   'runtime.answer': true, 'workspace.review.mark': true, 'workspace.review.github': true, 'inspector.requirement.setAcceptance': true,
-  'github.request.cancel': true, 'github.installation.confirm': true, 'github.installation.uninstall': true,
+  'github.request.cancel': true, 'github.installation.confirm': true, 'github.installation.uninstall': true, 'github.app.remove': true,
   'github.uninstalled.dismiss': true, 'github.removed.clear': true, 'github.person.set': true,
   'storageIncidents.resume': true, 'storageIncidents.pause': true, 'storageIncidents.inspect': true,
   'chatter.fileIssue': true,

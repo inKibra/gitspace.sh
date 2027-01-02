@@ -6,9 +6,9 @@ import type * as LiveNotices from '../live-notices.js';
 import { GitHubPage } from './github.js';
 import { button, dialog, line, press, refused, settle, type, usePageTests } from './page-test-kit.js';
 
-const rpc = vi.hoisted(() => ({ state: vi.fn(), start: vi.fn(), rotate: vi.fn(), install: vi.fn(), cancel: vi.fn(), record: vi.fn(), confirm: vi.fn(), uninstall: vi.fn(), dismiss: vi.fn(), clear: vi.fn() }));
+const rpc = vi.hoisted(() => ({ state: vi.fn(), start: vi.fn(), rotate: vi.fn(), remove: vi.fn(), install: vi.fn(), cancel: vi.fn(), record: vi.fn(), confirm: vi.fn(), uninstall: vi.fn(), dismiss: vi.fn(), clear: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({ rpcClient: { github: {
-  state: rpc.state, app: { start: rpc.start, rotateKey: rpc.rotate }, install: { start: rpc.install }, request: { cancel: rpc.cancel, record: rpc.record },
+  state: rpc.state, app: { start: rpc.start, rotateKey: rpc.rotate, remove: rpc.remove }, install: { start: rpc.install }, request: { cancel: rpc.cancel, record: rpc.record },
   installation: { confirm: rpc.confirm, uninstall: rpc.uninstall }, uninstalled: { dismiss: rpc.dismiss }, removed: { clear: rpc.clear },
 } } }));
 const session = vi.hoisted(() => {
@@ -155,6 +155,30 @@ it('replaces the private key, and keeps one GitHub refuses in its dialog', async
   await settle();
   expect(dialog()).toBeNull();
   expect(line()).toContain('The private key is replaced.');
+});
+
+it('removes the App after asking, then links to deleting it on GitHub, names where it could not be uninstalled, and offers to create one', async () => {
+  const deleteUrl = 'https://github.com/settings/apps/gitspace-crumb/advanced';
+  rpc.remove.mockResolvedValueOnce({ status: 'error', error: new Error('GitHub is not answering') }).mockResolvedValueOnce(ok({ state: none, deleteUrl, left: ['flour-labs'], people: 2 }));
+  session.role = 'admin';
+  await open(state);
+  expect(button('Remove the App…')?.disabled).toBe(true);
+  await again();
+  session.role = 'owner';
+  await open(state);
+  await press(button('Remove the App…'));
+  expect(rpc.remove).not.toHaveBeenCalled();
+  await press(button('Remove the App'));
+  expect(dialog()?.textContent).toContain('GitHub is not answering');
+  await press(button('Remove the App'));
+  const link = dialog()?.querySelector('a');
+  expect([link?.textContent, link?.getAttribute('href'), link?.target]).toEqual(['Delete it on GitHub', deleteUrl, '_blank']);
+  expect(dialog()?.textContent).toContain('It could not be uninstalled from flour-labs.');
+  expect(dialog()?.textContent).toContain('The GitHub sign-ins of 2 people ended.');
+  await press(button('Close'));
+  expect(dialog()).toBeNull();
+  expect(button('Create GitHub App')).toBeDefined();
+  expect(text()).not.toContain('GitSpace Crumb');
 });
 
 it('shows the team machines’ SSH key as read-only, and only its fingerprint where the server sends no more', async () => {

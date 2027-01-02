@@ -16,7 +16,7 @@ import { navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import { useEventRefresh, useViewer } from '../SynchronizationProvider.js';
 import { SettingsCanvas, useChangeLine, type SettingsHeading } from './frame.js';
-import { CreateApp, GitHubDialog, type GitHubFlow } from './github-flows.js';
+import { CreateApp, GitHubDialog, RemoveAppDialog, type GitHubFlow } from './github-flows.js';
 import { ItemList, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { Fold, makeChange, valueOf } from './page-parts.js';
 import type { SettingsPageProps } from './props.js';
@@ -60,6 +60,7 @@ export function GitHubPage({ heading, teamGitIdentity }: Pick<SettingsPageProps,
   const [state, setState] = useState<GitHubState | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [flow, setFlow] = useState<GitHubFlow | null>(null);
+  const [removing, setRemoving] = useState<GitHubAppView | null>(null);
   const [answering, setAnswering] = useState(false);
   const { item: openId, open, close } = useOpenItem();
   const { line, said, failed } = useChangeLine((error) => refusalOf(error, 'Undo the change'));
@@ -116,6 +117,7 @@ export function GitHubPage({ heading, teamGitIdentity }: Pick<SettingsPageProps,
           <Row title={app.name} description={<>Owned by <span className="font-mono">{app.owner.login}</span> · created {githubTime(app.createdAt)} · key from {githubTime(app.keyUpdatedAt)}</>}>
             <Button variant="tertiary" size="compact" trailingIcon={glyph(LinkExternal01)} onClick={() => window.open(app.htmlUrl, '_blank', 'noopener,noreferrer')}>Open on GitHub</Button>
             <Act reason={refusal} variant="tertiary" size="compact" onClick={() => setFlow({ kind: 'key' })}>Replace private key…</Act>
+            <Act reason={refusal} variant="ghost" size="compact" className="text-destructive" onClick={() => setRemoving(app)}>Remove the App…</Act>
           </Row>
         </Rows></Section>
         <Section title={`Organizations · ${items.length}`} description="On an account you own, installing is immediate. Elsewhere, GitHub sends the owners a request.">
@@ -130,6 +132,7 @@ export function GitHubPage({ heading, teamGitIdentity }: Pick<SettingsPageProps,
       {state && app ? <Fold label={`Recent deliveries from GitHub · ${state.deliveries.length}`}><Deliveries deliveries={state.deliveries} /></Fold> : null}
     </div>
     {flow && state && app ? <GitHubDialog key={flow.kind} flow={flow} app={app} state={state} refusal={refusal} line={{ said, failed }} onChanged={read} onClose={() => setFlow(null)} /> : null}
+    {removing ? <RemoveAppDialog app={removing} line={{ said, failed }} onRemoved={setState} onClose={() => setRemoving(null)} /> : null}
   </SettingsCanvas>;
 }
 

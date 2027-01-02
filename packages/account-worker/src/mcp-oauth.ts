@@ -151,6 +151,15 @@ export async function resetMcpSignIn(env: Env, connectionId: string, signIn: Mcp
   await vault.putMcpOAuth(connectionId, JSON.stringify(record));
 }
 
+/** Forgets what a connection signed in with, its registration and a sign-in in progress. The client it is set up with
+ * stays, so somebody can sign in again. False when it held no sign-in. */
+export async function forgetMcpSignIn(env: Env, connectionId: string): Promise<boolean> {
+  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID), { signIn, tokens } = await storedRecord(vault, connectionId);
+  await vault.deleteMcpOAuth(connectionId);
+  if (signIn) await vault.putMcpOAuth(connectionId, JSON.stringify({ signIn } satisfies McpOAuthRecord));
+  return tokens !== undefined;
+}
+
 /** Whether the vault holds tokens for the connection. */
 export async function mcpOAuthGranted(env: Env, connectionId: string): Promise<boolean> {
   return (await storedRecord(accountObject(env.CREDENTIALS, env.ACCOUNT_ID), connectionId)).tokens !== undefined;

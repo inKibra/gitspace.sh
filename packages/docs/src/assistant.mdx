@@ -44,6 +44,8 @@ Choose **Connect a client…**, then **With a token**. Give it a **Name**, and c
 
 **Settings › MCP clients** lists only your own clients. Choose one to see how it works with GitSpace, its projects and its end date. **Edit access…** changes them: giving less needs nothing, giving more permissions needs your passkey. **Revoke…** ends it. Owners and Admins revoke anyone's client from that person's page under **People & roles**.
 
+**Disconnect all of mine…** ends every client of yours at once, and takes back what your own plugins sign in with. Owners and Admins also have **Disconnect everybody's…**, there, under **People & roles** and under **Plugins**: it does the same for the team's plugins and for everyone on the team, the bots too unless you leave those out. You choose whether it ends the apps, the plugins or both. They stop working immediately. Each app has to be connected again. A plugin stays where it is, with its tools and projects, and asks to be signed in to again; one that uses a key from **Secrets & values** is turned off, until you change the key and turn it on. An Owner's own stay when an Admin does this; the result names whose.
+
 A client you connected before you could choose how it works keeps every tool its permissions allow, and no plugins, until you change it here.
 
 A client acts as you, never as more than you. It holds your [handle](/teams#the-handle) when you do, and the audit log records its actions as yours, marked with an **MCP** pill and the client's name. What it posts in Chatter shows your name and the client's ("Maya via Claude Code"). An action that needs a passkey from you in the browser needs it over MCP too: the call returns a link to confirm in GitSpace. A reply in the client confirms nothing.

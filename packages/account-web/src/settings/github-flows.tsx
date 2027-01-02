@@ -1,6 +1,6 @@
 // What Team › GitHub does, each change in its dialog: installing the team's App on an organization, replacing its private
-// key, uninstalling it, cancelling a request, and clearing the installs GitSpace removed. Creating the App is a form on
-// the page itself: GitHub's create page opens with a real browser POST.
+// key, uninstalling it, cancelling a request, clearing the installs GitSpace removed, and removing the App. Creating the
+// App is a form on the page itself: GitHub's create page opens with a real browser POST.
 import { GITHUB_REMOVED_KEPT, GitHubLoginSchema, type GitHubAppManifestForm, type GitHubAppOwner, type GitHubAppView, type GitHubInstallationView, type GitHubInstallRequestView, type GitHubState } from '@gitspace/protocol/github';
 import { Button, Select, SelectContent, SelectItem, SelectTrigger, useShape } from '@gitspace/ui';
 import { LinkExternal01 } from '@untitledui/icons';
@@ -9,7 +9,7 @@ import { githubTime, rememberGitHubInstall } from '../GitHubAccess.js';
 import { glyph } from '../glyph.js';
 import { rpcClient } from '../rpc-client.js';
 import { makeChange, valueOf, type ChangeLine } from './page-parts.js';
-import { Act, ActionDialog, Facts, FlowDialog, FlowError, Hint, refusalOf, Row, RowField, Rows, Section } from './team-kit.js';
+import { Act, ActionDialog, Callout, Facts, FlowDialog, FlowError, Hint, refusalOf, Row, RowField, Rows, Section } from './team-kit.js';
 
 /** The App's settings page on GitHub, where its private keys are made and deleted. */
 export function githubAppSettingsUrl(app: GitHubAppView): string {
@@ -136,4 +136,26 @@ function RemovedDialog({ state, refusal, clear, onClose }: { state: GitHubState;
     <Hint>Was one of them yours? Install it again from here, so GitSpace expects it.</Hint>
     {error ? <FlowError>{error}</FlowError> : null}
   </FlowDialog>;
+}
+
+/** Removes the App, then says what is left to do on GitHub. `app`: as it was when the dialog opened, since the page has
+ * none once it is removed. `onRemoved` takes the page's state after it. */
+export function RemoveAppDialog({ app, line, onRemoved, onClose }: { app: GitHubAppView; line: ChangeLine; onRemoved(state: GitHubState): void; onClose(): void }) {
+  const [removed, setRemoved] = useState<{ deleteUrl: string; left: readonly string[]; people: number } | null>(null);
+  if (removed) return <FlowDialog id="github-app-removed" title={`${app.name} is removed from GitSpace`} done onClose={onClose} footer={<>
+    <Button variant="ghost" onClick={onClose}>Close</Button>
+    <Button variant="primary" trailingIcon={glyph(LinkExternal01)} asChild><a href={removed.deleteUrl} target="_blank" rel="noopener noreferrer">Delete it on GitHub</a></Button>
+  </>}>
+    <p className="text-body text-foreground">The App itself is still on GitHub. GitHub lets only its owner, <span className="font-mono">{app.owner.login}</span>, delete it, on GitHub’s own page.</p>
+    {removed.left.length ? <Callout warn title={`It could not be uninstalled from ${removed.left.join(', ')}.`}><span>Deleting the App on GitHub ends it there.</span></Callout> : null}
+    {removed.people > 0 ? <Hint>{removed.people === 1 ? 'The GitHub sign-in of 1 person' : `The GitHub sign-ins of ${removed.people} people`} ended.</Hint> : null}
+  </FlowDialog>;
+  return <ActionDialog id="github-app-remove" title={`Remove ${app.name}?`} description="It is uninstalled from every account, and its keys are deleted." label="Remove the App" onClose={onClose}
+    act={() => makeChange(line, 'Remove the GitHub App', async () => {
+      const { state, ...rest } = await valueOf(rpcClient.github.app.remove({}));
+      setRemoved(rest);
+      onRemoved(state);
+    }, 'The GitHub App is removed.')}>
+    <Facts title="What stops" items={['GitHub’s events, and the automations they start', 'Checks made as the App', 'Agents pushing through the App', 'Joining the team with GitHub']} />
+  </ActionDialog>;
 }

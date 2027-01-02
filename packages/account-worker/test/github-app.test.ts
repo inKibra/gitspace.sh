@@ -336,6 +336,45 @@ describe('GitHub App', () => {
     expect(view.removed).toEqual([{ account: 'inKibra', installedBy: 'stranger', removedAt: expect.any(String) }]);
   });
 
+  it('removes the App: uninstalled everywhere, sign-ins through it ended, its keys gone, and says where GitHub didn’t answer', async () => {
+    const key = await rsaKey('pkcs1');
+    await createApp(key);
+    installationApi(key, 92, 'crumb', { names: [] });
+    const waiting = JSON.stringify(createdPayload(91, 'riverbend', 'stranger'));
+    expect((await deliver('installation', 'waiting', waiting, await signature(waiting))).status).toBe(202);
+    expect(outcome(await setupCallback(92, 'install', await installState())).get('github')).toBe('installed');
+    await runInDurableObject(vault(), async (instance) => {
+      await instance['storeGitHubPersonToken']('p-theo', 'app-user', 'theo', { access_token: 'ghu_theo' });
+      await instance['storeGitHubPersonToken']('p-theo', 'fine-grained', 'theo', { access_token: 'github_pat_theo' });
+    });
+    const uninstalled: string[] = [], ended: unknown[] = [];
+    network.use(
+      http.delete(`${API}/app/installations/:id`, ({ params }) => {
+        if (params.id === '92') return HttpResponse.json({ message: 'Server Error' }, { status: 500 });
+        uninstalled.push(String(params.id));
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.delete(`${API}/applications/:client/grant`, async ({ params, request }) => {
+        ended.push([params.client, request.headers.get('authorization'), await request.json()]);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const removed = await github().removeApp();
+    expect(removed).toMatchObject({ deleteUrl: 'https://github.com/settings/apps/gitspace-test/advanced', left: ['crumb'], people: 1, state: { app: null, installations: [], unconfirmed: [], requests: [], deliveries: [] } });
+    expect(uninstalled).toEqual(['91']);
+    expect(ended).toEqual([['Iv1.client', `Basic ${btoa(`Iv1.client:${CLIENT_SECRET}`)}`, { access_token: 'ghu_theo' }]]);
+    await runInDurableObject(vault(), (_instance, state) => {
+      expect(state.storage.sql.exec('SELECT app_id FROM github_app_secrets').toArray()).toEqual([]);
+      // A token somebody made themselves is not the App's.
+      expect(state.storage.sql.exec('SELECT kind FROM github_person_tokens').toArray()).toEqual([{ kind: 'fine-grained' }]);
+    });
+    expect((await deliver('installation', 'after', waiting, await signature(waiting))).ok).toBe(false);
+    // The next App starts from nothing.
+    await createApp(await rsaKey('pkcs1'));
+    expect(await github().state()).toMatchObject({ app: { slug: 'gitspace-test' }, installations: [] });
+  });
+
   it('names the machine attached to the base workspace as the bridge to a private repository the App does not cover', async () => {
     const app = await project('Octo App', 'git@github.com:octo-labs/private-app.git');
     network.use(http.get('https://github.com/octo-labs/private-app.git/info/refs', () => new HttpResponse('Repository not found', { status: 401 })));

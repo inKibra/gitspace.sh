@@ -2106,6 +2106,15 @@ export const githubAppRotateKeyContract = gitspaceRpc
   .output(GitHubStateCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** Removes the team's GitHub App from GitSpace: uninstalls it everywhere, ends the sign-ins people made through it, and
+ * deletes its keys. GitHub deletes the App itself only on its own page, `deleteUrl`. `left`: accounts it could not be
+ * uninstalled from, where deleting the App ends it. `people`: how many had signed in through it. */
+export const githubAppRemoveContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ state: GitHubStateCodec, deleteUrl: wire.string, left: wire.array(wire.string), people: wire.integer({ min: 0 }) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 
 /** The team's Slack app: the manifest link that creates it, whether credentials are saved and it is installed, and the
  * channels it posts to. No secret is ever returned. */
@@ -2603,6 +2612,38 @@ export const removeProviderAccountContract = gitspaceRpc
   .output(wire.object({ provider: ProviderViewCodec }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** A key or sign-in the team gave GitSpace for a model provider, once however many profiles keep a copy of it
+ * (`places`; `profileName` null: a profile that was deleted, whose copy is turned off but stored). `id` names it while it
+ * is stored. `ending`: a key's last characters, null where it has too few to show any. `account`: who a sign-in or a
+ * service account is. */
+export const TeamKeyCodec = wire.object({
+  id: wire.string, providerId: wire.string, type: wire.enum(['oauth', 'api_key']), ending: wire.nullable(wire.string), account: wire.nullable(wire.string),
+  places: wire.array(wire.object({ profileId: wire.string, profileName: wire.nullable(wire.string), on: wire.boolean, changedAt: wire.string })),
+});
+export type TeamKey = InputOf<typeof TeamKeyCodec>;
+const TeamKeysCodec = wire.object({ keys: wire.array(TeamKeyCodec) });
+/** Every key and sign-in of the team's that is stored, without its value. A person's own, and GitSpace credits, which have
+ * no key, are not among them. */
+export const listTeamKeysContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(TeamKeysCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Writes `key` over a key in every profile that has it, where it stays on or off as it was. */
+export const replaceTeamKeyContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ id: wire.string, key: wire.string }))
+  .output(TeamKeysCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Deletes a key or sign-in from every profile that has it. Its provider knows it still: it ends there. */
+export const removeTeamKeyContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ id: wire.string }))
+  .output(TeamKeysCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** Adds the GitSpace credits account (provider `gitspace`) to a team profile: the account pays, so a person's own
  * credential store (`personal:<principalId>`) refuses it, as does an account whose platform offers no credits. */
 export const enableProviderCreditsContract = gitspaceRpc
@@ -2873,6 +2914,18 @@ export const cutOffContract = gitspaceRpc
   .procedure()
   .input(wire.object({ principalId: wire.string, ...CutOffFields }))
   .output(wire.object({ principalId: wire.string, passkeysLeft: wire.integer({ min: 0 }), failed: wire.array(wire.string) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Disconnects at once what comes into GitSpace over MCP (`apps`) and what GitSpace signs in to (`plugins`): each has to be
+ * connected, or signed in to, again. With `everyone`, the team's plugins and those and the apps of all the people on it
+ * (Manage the team), and with `bots` its bots' too; else the caller's own. A plugin stays where it is. `off`: the names of
+ * plugins that use a stored key and not a sign-in, which are turned off; `failed`: of those turned off because Composio
+ * didn't end their sign-in. What is somebody's whose things the caller may not revoke, an Owner's for an Admin, stays:
+ * `kept` names those people. */
+export const disconnectAppsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ everyone: wire.boolean, apps: wire.boolean, plugins: wire.boolean, bots: wire.boolean }))
+  .output(wire.object({ apps: wire.integer({ min: 0 }), plugins: wire.integer({ min: 0 }), off: wire.array(wire.string), failed: wire.array(wire.string), kept: wire.array(wire.string) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** Who joined, left or changed projects by GitHub since the caller last said Got it, newest first. */
@@ -5494,6 +5547,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     logout: logoutProviderContract,
     account: { disable: disableProviderAccountContract, enable: enableProviderAccountContract, remove: removeProviderAccountContract },
     apiKey: { set: setProviderApiKeyContract },
+    keys: { list: listTeamKeysContract, replace: replaceTeamKeyContract, remove: removeTeamKeyContract },
     credits: { enable: enableProviderCreditsContract },
     usage: providerUsageContract,
     serviceUsage: serviceUsageContract,
@@ -5516,7 +5570,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   people: {
     list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract, stars: listPersonalStarsContract, setStar: setPersonalStarContract,
     left: { list: listLeftContract, leaveWorkspaces: leaveLeftWorkspacesContract, leaveProject: leaveLeftProjectContract, deleteStored: deleteLeftStoredContract },
-    signInLink: createSignInLinkContract, cutOff: cutOffContract, news: listTeamNewsContract, clearNews: clearTeamNewsContract,
+    signInLink: createSignInLinkContract, cutOff: cutOffContract, disconnectApps: disconnectAppsContract, news: listTeamNewsContract, clearNews: clearTeamNewsContract,
   },
   bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract, secretRequests: { list: listSponsorRequestsContract, decide: decideSponsorRequestContract } },
   board: boardContract,
@@ -5579,7 +5633,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   storageIncidents: { list: storageIncidentsListContract, resume: storageIncidentsResumeContract, pause: storageIncidentsPauseContract, inspect: storageIncidentsInspectContract },
   github: {
     state: githubStateContract,
-    app: { start: githubAppStartContract, rotateKey: githubAppRotateKeyContract },
+    app: { start: githubAppStartContract, rotateKey: githubAppRotateKeyContract, remove: githubAppRemoveContract },
     install: { start: githubInstallStartContract },
     request: { cancel: githubRequestCancelContract, record: githubRequestRecordContract },
     installation: { confirm: githubInstallationConfirmContract, uninstall: githubInstallationUninstallContract },

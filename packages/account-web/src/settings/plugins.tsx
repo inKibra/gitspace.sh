@@ -14,6 +14,7 @@ import { navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import type { SettingsMachineView, SettingsPageProps } from './props.js';
 import { valueOf } from './page-parts.js';
+import { DisconnectAppsDialog } from './disconnect-apps.js';
 import { useDifference } from './difference.js';
 import { SettingsCanvas, useAddressParam, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
@@ -30,7 +31,7 @@ interface Status { text: string; tone: 'blue' | 'orange' | 'red' | 'dim' | null 
 interface PluginItem extends ListItem { plugin: Plugin; status: Status; on: ReadonlySet<string> }
 type Scope = 'all' | 'yours' | 'team';
 const SCOPE_LABEL: Readonly<Record<Scope, string>> = { all: 'All', yours: 'Yours', team: 'Team' };
-type Open = 'app' | 'server' | 'computer' | 'tools' | 'turn-on' | 'composio' | { remove: Plugin } | null;
+type Open = 'app' | 'server' | 'computer' | 'tools' | 'turn-on' | 'composio' | 'disconnect-mine' | 'disconnect-everybody' | { remove: Plugin } | null;
 
 const GROUP_DOES = { readOnly: ['read', 'Looks things up'], write: ['change', 'Creates and changes things'], destructive: ['delete', 'Deletes things'] } as const;
 /** What agents may do with a plugin, in a few words. */
@@ -142,11 +143,16 @@ export function PluginsSettings({ whose, heading, projects, machines, machineVie
     </DropdownContent>
   </DropdownMenu>;
   const seeYours = <Button variant="tertiary" aria-label="See your plugins" onClick={() => navigateProductUrl(settingsForUrl('my-plugins', null))}>See yours</Button>;
-  const actions = <>
-    {whose === 'team' ? seeYours : null}
-    {lead !== undefined && leadOff > 0 ? <Button variant="tertiary" onClick={() => setFlow('turn-on')}>{`Turn on a team plugin… · ${leadOff} off`}</Button> : null}
-    {connect}
-  </>;
+  const managesTeam = machineViewer !== null && whyAccount(machineViewer.accountRole, 'account.team') === null;
+  const own = whose === 'yours' && (data.plugins ?? []).some(({ mine }) => mine), shows = items.length > 0 || project !== null;
+  // Somebody else may have plugins of their own where this list is empty.
+  const actions = managesTeam || own || shows ? <div className="flex max-w-[calc(100vw-2rem)] flex-wrap gap-2">
+    {managesTeam ? <Button variant="ghost" className="text-destructive max-md:order-last" onClick={() => setFlow('disconnect-everybody')}>Disconnect everybody’s…</Button> : null}
+    {own ? <Button variant="ghost" className="text-destructive max-md:order-last" onClick={() => setFlow('disconnect-mine')}>Disconnect all of mine…</Button> : null}
+    {shows && whose === 'team' ? seeYours : null}
+    {shows && lead !== undefined && leadOff > 0 ? <Button variant="tertiary" onClick={() => setFlow('turn-on')}>{`Turn on a team plugin… · ${leadOff} off`}</Button> : null}
+    {shows ? connect : null}
+  </div> : undefined;
   const inProject = project === null ? '' : ` in ${projectName(project)}`;
   const empty = data.problem !== null && data.plugins === null ? <EmptyState title="The plugins could not be read" description={data.problem} action={<Button variant="tertiary" size="compact" onClick={() => void reload()}>Try again</Button>} />
     : data.plugins === null ? <EmptyState title="Loading plugins…" />
@@ -180,7 +186,7 @@ export function PluginsSettings({ whose, heading, projects, machines, machineVie
     },
   };
   const { ask } = data;
-  return <SettingsCanvas kicker={heading.kicker} title={heading.title} description={<>{heading.description} {button}</>} picker={picker} line={line} actions={items.length || project !== null ? actions : undefined}
+  return <SettingsCanvas kicker={heading.kicker} title={heading.title} description={<>{heading.description} {button}</>} picker={picker} line={line} actions={actions}
     panel={at ? <PluginPanel key={at.id} item={at} projects={projects} project={project} data={data} manages={manages(at.plugin)} machine={machineOf(at.plugin)} away={isAway(at.plugin)} mayTurnOn={(id) => at.plugin.mine || led.some((entry) => entry.id === id)}
       twin={at.plugin.mine && (data.plugins ?? []).some(({ mine, connection, grants }) => !mine && connection.label === at.name && connection.enabled && grants.size > 0)}
       said={said} failed={failed} line={line} onSetUp={setUpComposio}
@@ -209,6 +215,7 @@ export function PluginsSettings({ whose, heading, projects, machines, machineVie
       const on = (data.plugins ?? []).filter(({ connection }) => connection.enabled).filter((plugin, _, all) => plugin.mine || !all.some(({ mine, connection, grants }) => mine && connection.id === plugin.connection.id && grants.get(projectId)?.enabled === true));
       return { agent: on.filter((plugin) => ['all', 'project'].includes(placeIn(plugin, projectId) ?? 'off')), workspacesOnly: on.filter((plugin) => placeIn(plugin, projectId) === 'workspaces') };
     }} /> : null}
+    {flow === 'disconnect-mine' || flow === 'disconnect-everybody' ? <DisconnectAppsDialog everyone={flow === 'disconnect-everybody'} line={{ said, failed }} onChanged={() => void reload()} onClose={shut} /> : null}
     {flow === 'turn-on' && lead ? <TurnOnDialog noun="plugin" projects={led} start={lead.id} onClose={shut} off={(projectId) => teamOff(projectId).map((plugin) => ({ id: plugin.key, name: plugin.connection.label, detail: pluginCan(plugin.connection), busy: data.busy(plugin.key) }))}
       turnOn={(key, projectId) => data.setPlaces(data.now(key), [projectId], 'all')} /> : null}
     {flow !== null && typeof flow === 'object' ? <RemoveDialog plugin={flow.remove} on={projects.filter(({ id }) => onProjects(flow.remove).has(id)).map(({ name }) => name)} onClose={shut} act={async () => {

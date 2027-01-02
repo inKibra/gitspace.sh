@@ -198,6 +198,8 @@ export function createMcpCalls(env: Env, place: McpPlace, actor: ActingPerson, d
     let type: 'http' | 'sse';
     let timeout = connection.timeoutMs;
     if (connection.transport.type === 'composio') {
+      // Its account at Composio was taken back: nothing there answers for it until somebody signs in again.
+      if (connection.status === 'sign-in-required') throw new PluginSignInNeeded(connection);
       const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
       const gateway = new ComposioPluginGateway(env, await vault.getProviderSecret('composio'));
       const materialized = await gateway.materialize(connection.principalId, connection.transport);

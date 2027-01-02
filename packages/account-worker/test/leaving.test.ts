@@ -5,6 +5,7 @@ import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare
 import {
   BROWSER_GRANT_CAPABILITIES, createDeviceBinding, credentialProtocolBase64, encodeDeviceInviteToken, signDeviceInvite, type DeviceInvite, type SignedDeviceInvite,
 } from '@gitspace/protocol';
+import type { McpHttpTransport } from '@gitspace/protocol/mcp-contract';
 import { SIGN_IN_LINK_TTL_MS, type LeftBehind } from '@gitspace/protocol/people-contract';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,10 +15,12 @@ import { principalObject } from '../src/account-objects.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { HostedRouteRegistryDO } from '../src/hosted-route-registry.js';
 import { leaveProject, leaveTeam } from '../src/leaving.js';
+import { mcpOAuthGranted } from '../src/mcp-oauth.js';
 import { ProjectAuthorityDO, UserProjectIndexDO } from '../src/project-authority.js';
 import { automationValue, ProjectAutomationsDO } from '../src/project-automations.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { personalSkills } from '../src/user-skills.js';
+import { delegatedClient } from './fixtures/delegated-client.js';
 import { answerSchema, auditOutbox, browser, enrollPasskey, vault, type TestBrowser } from './fixtures/passkeys.js';
 import { call, value } from './fixtures/rpc-call.js';
 import { listComputers } from './machines.js';
@@ -438,6 +441,75 @@ describe('a lost device', () => {
     expect((await call(owner, 'people.cutOff', { principalId: theo.principalId, ...nothing, devices: [theo.deviceId] }, false)).ok).toBe(false);
     for (const person of [theo, sam]) expect((await call(person, 'people.stars')).ok).toBe(true);
     expect(await audited('device.lost')).toEqual([]);
+  });
+});
+
+describe('disconnecting apps', () => {
+  /** An app over MCP that acts as `who`, named after its device's label. */
+  async function app(label: string, who: Caller): Promise<string> {
+    const owner = await browser(), { deviceId } = await delegatedClient(vault(), { ...owner, userId: env.ACCOUNT_ID }, { label });
+    await runInDurableObject(vault(), (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json, principal_id, kind) VALUES (?, ?, ?, 'sealed', NULL, ?, ?, NULL, ?, 'token')",
+        label, label, deviceId, new Date().toISOString(), new Date().toISOString(), who.principalId);
+    });
+    return deviceId;
+  }
+  const connected = () => runInDurableObject(vault(), (_instance, state) => state.storage.sql.exec<{ id: string }>('SELECT id FROM mcp_connections ORDER BY id').toArray().map(({ id }) => id));
+  const ended = (deviceId: string) => runInDurableObject(vault(), (_instance, state) => state.storage.sql.exec<{ revoked_at: number | null }>('SELECT revoked_at FROM device_grants WHERE device_id = ?', deviceId).one().revoked_at !== null);
+
+  it('ends one’s own, and everybody’s for an Admin but an Owner’s, with the bots’ only when asked', async () => {
+    const [owner, maya, theo, sam, crumb] = [await caller('owner'), await caller('admin', 'Maya'), await caller('member', 'Theo'), await caller('member', 'Sam'), await caller('member', 'Crumb')];
+    await vault().setPersonName(owner.principalId, 'Mina');
+    await runInDurableObject(vault(), (_instance, state) => { state.storage.sql.exec("UPDATE principals SET kind = 'bot' WHERE principal_id = ?", crumb.principalId); });
+    const devices = [await app('crumb', crumb), await app('maya', maya), await app('mina', owner), await app('sam', sam), await app('theo', theo), await app('theo-desk', theo)];
+
+    const all = { everyone: true, apps: true, plugins: true, bots: true }, none = { plugins: 0, off: [], failed: [] };
+    expect((await call(theo, 'people.disconnectApps', all)).text).toContain('Your team role (Member) can\'t manage the team');
+    expect(await connected()).toHaveLength(6);
+    expect(await value(theo, 'people.disconnectApps', { ...all, everyone: false })).toEqual({ ...none, apps: 2, kept: [] });
+    expect(await connected()).toEqual(['crumb', 'maya', 'mina', 'sam']);
+    expect(await value(maya, 'people.disconnectApps', { ...all, bots: false })).toEqual({ ...none, apps: 2, kept: ['Mina'] });
+    expect(await connected()).toEqual(['crumb', 'mina']);
+    expect(await value(owner, 'people.disconnectApps', all)).toEqual({ ...none, apps: 2, kept: [] });
+    expect(await connected()).toEqual([]);
+    for (const device of devices) expect(await ended(device)).toBe(true);
+    expect((await audited('credential.revoke')).map(({ actor, detail }) => [actor, detail.label])).toEqual([[theo.principalId, 'theo'], [theo.principalId, 'theo-desk'], [maya.principalId, 'maya'], [maya.principalId, 'sam'], [owner.principalId, 'mina']]);
+    expect((await audited('bot.signin.revoke')).map(({ actor, subject }) => [actor, subject])).toEqual([[owner.principalId, crumb.principalId]]);
+    // Everybody's browser stays signed in.
+    for (const person of [owner, maya, theo, sam]) expect((await call(person, 'people.stars')).ok).toBe(true);
+  });
+
+  it('takes back what the team’s and everybody’s plugins sign in with, and leaves the plugins where they are', async () => {
+    const [owner, maya, theo, crumb] = [await caller('owner'), await caller('admin', 'Maya'), await caller('member', 'Theo'), await caller('member', 'Crumb')];
+    await vault().setPersonName(owner.principalId, 'Mina');
+    await runInDurableObject(vault(), (_instance, state) => { state.storage.sql.exec("UPDATE principals SET kind = 'bot' WHERE principal_id = ?", crumb.principalId); });
+    const signedIn = JSON.stringify({ tokens: { access_token: 'theirs', token_type: 'Bearer' } });
+    const plugin = async (principalId: string, scope: 'team' | 'personal', id: string, oauth: string | null, more: Pick<McpHttpTransport, 'signIn'> & Partial<Pick<McpHttpTransport, 'headers'>> = {}) => {
+      await principalObject(env.USER_MCP_CONNECTIONS, principalId).create(principalId, scope, { id, label: id, enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: `https://${id}.example/mcp`, headers: [], ...more }, timeoutMs: 5_000 });
+      if (oauth !== null) await vault().putMcpOAuth(id, oauth);
+    };
+    const client = { method: 'preregistered', client_id: 'figma', client_secret: 'kept' };
+    await plugin(env.ACCOUNT_ID, 'team', 'figma', JSON.stringify({ ...JSON.parse(signedIn), signIn: client }), { signIn: { method: 'preregistered', clientId: 'figma', hasSecret: true } });
+    await plugin(env.ACCOUNT_ID, 'team', 'ovens', null, { headers: [{ name: 'Authorization', secret: { source: 'project', name: 'OVENS_KEY' } }] });
+    await plugin(env.ACCOUNT_ID, 'team', 'public-docs', null);
+    await plugin(owner.principalId, 'personal', 'mina-notes', signedIn);
+    await plugin(theo.principalId, 'personal', 'theo-mail', signedIn);
+    await plugin(crumb.principalId, 'personal', 'crumb-menu', signedIn);
+    const states = async (principalId: string, scope: 'team' | 'personal') => (await principalObject(env.USER_MCP_CONNECTIONS, principalId).list(principalId, scope)).map(({ id, enabled, status }) => [id, enabled, status === 'sign-in-required']);
+
+    const ask = { everyone: true, apps: false, plugins: true, bots: false };
+    expect(await value(maya, 'people.disconnectApps', ask)).toEqual({ apps: 0, plugins: 3, off: ['ovens'], failed: [], kept: ['Mina'] });
+    expect(await states(env.ACCOUNT_ID, 'team')).toEqual([['figma', true, true], ['ovens', false, false], ['public-docs', true, false]]);
+    expect(await states(theo.principalId, 'personal')).toEqual([['theo-mail', true, true]]);
+    expect(await Promise.all(['figma', 'theo-mail', 'mina-notes', 'crumb-menu'].map((id) => mcpOAuthGranted(env, id)))).toEqual([false, false, true, true]);
+    // Somebody can sign in to it again as it was set up.
+    expect(JSON.parse(await vault().getMcpOAuth('figma') ?? '{}')).toEqual({ signIn: client });
+    expect((await audited('plugin.disconnect')).map(({ actor, detail }) => [actor, detail.label]).toSorted()).toEqual([[maya.principalId, 'figma'], [maya.principalId, 'ovens']]);
+    expect((await audited('credential.revoke')).map(({ subject, detail }) => [subject, detail.label])).toEqual([[theo.principalId, 'theo-mail']]);
+
+    // What has ended isn't ended twice.
+    expect(await value(owner, 'people.disconnectApps', { ...ask, bots: true })).toEqual({ apps: 0, plugins: 2, off: [], failed: [], kept: [] });
+    expect([await mcpOAuthGranted(env, 'mina-notes'), await mcpOAuthGranted(env, 'crumb-menu')]).toEqual([false, false]);
   });
 });
 

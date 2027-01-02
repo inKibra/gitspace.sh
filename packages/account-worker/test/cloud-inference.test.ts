@@ -3,6 +3,7 @@ import { env, runInDurableObject, runDurableObjectAlarm } from 'cloudflare:test'
 import { http, HttpResponse } from 'msw';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { personalCredentialsId } from '@gitspace/protocol/inference';
+import type { TeamKey } from '@gitspace/protocol/rpc-contract';
 import { orderedAccounts, type VaultAccess } from '@gitspace/runtime-core/inference';
 import { network } from './network.js';
 import { CredentialVaultDO } from '../src/application.js';
@@ -111,6 +112,43 @@ describe('Cloud inference credential authority', () => {
     expect(await vault.deleteInferenceProfile({ profileId: profile.id, expectedRevision: 1 })).toMatchObject({ status: 'ok' });
     await runInDurableObject(vault, async instance => {
       await expect(instance.cloudResolveCredential({ profileId: profile.id, credentialId: client.id })).rejects.toThrow();
+    });
+  });
+
+  it('lists a key once for every profile that keeps it, a deleted one too, and replaces and deletes it everywhere', async () => {
+    const vault = env.CREDENTIALS.getByName(await seedVault([{ id: 'codex', provider: 'openai-codex', access: 'access', accountId: 'crumb', email: 'ovens@crumb.example' }]));
+    const leaked = 'sk-leaked-0123456789-4f2a', fresh = 'sk-fresh-0123456789-9b1c', own = personalCredentialsId('p-maya');
+    const made = async (name: string) => {
+      const { profiles } = await vault.createInferenceProfile({ name, sourceProfileId: null }), profileId = profiles.find((profile) => profile.name === name)?.id ?? '';
+      await vault.putBrowserApiKey(profileId, 'openai', leaked);
+      return profileId;
+    };
+    const kitchen = await made('Kitchen'), closed = await made('Closed');
+    await vault.putBrowserApiKey('default', 'openai', leaked);
+    await vault.putBrowserApiKey(own, 'openai', leaked);
+    const [kitchens] = await vault.cloudCredentialAccounts(kitchen);
+    await vault.disableProviderAccount(kitchen, 'openai', kitchens?.id ?? '');
+    expect(await vault.deleteInferenceProfile({ profileId: closed, expectedRevision: 1 })).toMatchObject({ status: 'ok' });
+
+    const places = (keys: TeamKey[], ending: string) => keys.find((key) => key.ending === ending)?.places.map(({ profileId, profileName, on }) => [profileId, profileName, on]).toSorted();
+    const before = await vault.teamKeys();
+    expect(before.map(({ providerId, type, ending, account }) => [providerId, type, ending, account]).toSorted()).toEqual([['openai', 'api_key', '4f2a', null], ['openai-codex', 'oauth', null, 'ovens@crumb.example']]);
+    expect(places(before, '4f2a')).toEqual([[closed, null, false], ['default', expect.any(String), true], [kitchen, 'Kitchen', false]].toSorted());
+    expect(JSON.stringify(before)).not.toContain(leaked);
+
+    const replaced = await vault.replaceTeamKey(before.find(({ ending }) => ending === '4f2a')?.id ?? '', ` ${fresh}\n`);
+    expect(places(replaced, '4f2a')).toBeUndefined();
+    expect(places(replaced, '9b1c')).toEqual([['default', expect.any(String), true], [kitchen, 'Kitchen', false]].toSorted());
+    const [used] = (await vault.cloudCredentialAccounts('default')).filter(({ provider }) => provider === 'openai');
+    expect((await vault.cloudResolveCredential({ profileId: 'default', credentialId: used?.id ?? '' })).credential).toEqual({ type: 'api_key', key: fresh });
+
+    const id = replaced.find(({ ending }) => ending === '9b1c')?.id ?? '', signIn = replaced.find(({ type }) => type === 'oauth')?.id ?? '';
+    await runInDurableObject(vault, async (instance) => { await expect(instance.replaceTeamKey(signIn, fresh)).rejects.toThrow('sign in again'); });
+    expect((await vault.removeTeamKey(id)).map(({ providerId }) => providerId)).toEqual(['openai-codex']);
+    await runInDurableObject(vault, async (instance, state) => {
+      await expect(instance.removeTeamKey(id)).rejects.toThrow('no longer stored');
+      // Only what somebody keeps for themselves is left of it.
+      expect(state.storage.sql.exec("SELECT profile_id FROM inference_credentials WHERE provider = 'openai'").toArray()).toEqual([{ profile_id: own }]);
     });
   });
 

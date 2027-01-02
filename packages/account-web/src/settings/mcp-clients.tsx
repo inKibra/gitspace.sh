@@ -1,10 +1,11 @@
 // You › MCP clients: the apps and scripts that act as the viewer. One list, each client with how it works with GitSpace,
 // where and until when; its panel says the rest and changes it (`mcp-client-flows.tsx`). Only the viewer's own: Owners and
-// Admins see everyone's on People & roles. A token is shown once, by the dialog that made it, and is never in what the
-// page keeps.
+// Admins see everyone's on People & roles, and can disconnect them all here too (`disconnect-apps.tsx`). A token is shown
+// once, by the dialog that made it, and is never in what the page keeps.
 import type { McpAccessView, McpConnectionView } from '@gitspace/protocol/mcp-access';
 import { MCP_STEP_UP_CAPABILITIES } from '@gitspace/protocol/mcp-authorization';
 import { MCP_TOOL_GROUPS } from '@gitspace/protocol/mcp-way';
+import { whyAccount } from '@gitspace/protocol/teams';
 import { Button, InputCopy } from '@gitspace/ui';
 import { Plus } from '@untitledui/icons';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -14,6 +15,7 @@ import { glyph } from '../glyph.js';
 import type { McpAccessValue } from '../mcp-access.js';
 import { choiceOf, reachSaid, upTo, useMcpPlugins, waySaid, type McpPlugins } from '../McpWayEditor.js';
 import { useViewer } from '../SynchronizationProvider.js';
+import { DisconnectAppsDialog } from './disconnect-apps.js';
 import { SettingsCanvas, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { McpDialog, type McpFlow } from './mcp-client-flows.js';
@@ -41,10 +43,11 @@ export function McpClientsPage({ heading, projects, ...calls }: Pick<SettingsPag
   const viewer = useViewer();
   const { project, pick, picker } = useSettingsProject(projects);
   const { item: openId, open, close } = useOpenItem();
-  const { line, said } = useChangeLine((error) => refusalOf(error, 'Undo the change'));
+  const { line, said, failed } = useChangeLine((error) => refusalOf(error, 'Undo the change'));
   const [view, setView] = useState<McpAccessView | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [flow, setFlow] = useState<McpFlow | null>(null);
+  const [disconnecting, setDisconnecting] = useState<'mine' | 'everybody' | null>(null);
   const [filter, setFilter] = useState('');
   const plugins = useMcpPlugins(canManageMcp);
   const keep = ({ token: _token, connectionId: _connectionId, ...next }: McpAccessValue) => setView(next);
@@ -90,7 +93,12 @@ export function McpClientsPage({ heading, projects, ...calls }: Pick<SettingsPag
     : items.length && project !== null ? <EmptyState title={`No client can reach ${projectName(project)}.`} action={<Button variant="tertiary" size="compact" onClick={() => pick(null)}>Show all projects</Button>} />
     : <EmptyState title="No app acts as you yet." description="Connect Claude, ChatGPT or another app to ask about your work and message agents from there." action={connect} />;
   if (!canManageMcp) return <SettingsCanvas {...heading}><EmptyState title="This browser can’t manage MCP clients." description="Open this page in a browser you signed in with a passkey or your recovery key." /></SettingsCanvas>;
-  return <SettingsCanvas {...heading} picker={picker} line={line} actions={shown.length || typed ? connect : undefined}
+  const managesTeam = viewer !== null && whyAccount(viewer.accountRole, 'account.team') === null;
+  return <SettingsCanvas {...heading} picker={picker} line={line} actions={managesTeam || items.length || typed ? <div className="flex max-w-[calc(100vw-2rem)] flex-wrap gap-2">
+    {managesTeam ? <Button variant="ghost" className="text-destructive max-md:order-last" onClick={() => setDisconnecting('everybody')}>Disconnect everybody’s…</Button> : null}
+    {items.length ? <Button variant="ghost" className="text-destructive max-md:order-last" onClick={() => setDisconnecting('mine')}>Disconnect all of mine…</Button> : null}
+    {shown.length || typed ? connect : null}
+  </div> : undefined}
     panel={at ? <ClientPanel item={at} plugins={plugins} projectName={projectName} roleIn={(id) => view?.ceiling?.projects.find((entry) => entry.id === id)?.roleName ?? null} refusal={refusal} line={line} onFlow={setFlow} onClose={close} /> : null}>
     {view ? <div className="mb-5"><InputCopy label="Address" value={view.endpoint} /></div> : null}
     <ListBar><ListFilter rows={items.length} value={filter} onChange={setFilter} label="Filter MCP clients" /></ListBar>
@@ -98,6 +106,7 @@ export function McpClientsPage({ heading, projects, ...calls }: Pick<SettingsPag
     {shown.length ? <ItemList label="MCP clients" columns={at ? columns.filter(({ id }) => id !== 'may') : columns} groups={[{ title: null, items: shown }]} openId={openId} onOpen={open} /> : empty}
     <div className="mt-4"><Note>{viewer !== null && viewer.accountRole !== 'member' ? <>Other people’s are on their own pages in <PageLink page="people">People & roles</PageLink>.</> : 'Only you see yours. Owners and Admins can revoke them.'}</Note></div>
     {flow && view ? <McpDialog key={flow.kind} flow={flow} view={view} projects={projects} plugins={plugins} calls={calls} change={change} onClose={() => setFlow(null)} /> : null}
+    {disconnecting ? <DisconnectAppsDialog everyone={disconnecting === 'everybody'} line={{ said, failed }} onChanged={() => void read()} onClose={() => setDisconnecting(null)} /> : null}
   </SettingsCanvas>;
 }
 

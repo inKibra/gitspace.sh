@@ -11,7 +11,7 @@ import {
   listPersonalProvidersContract, setPersonalProviderApiKeyContract, disablePersonalProviderAccountContract,
   enablePersonalProviderAccountContract, removePersonalProviderAccountContract, startPersonalProviderLoginContract,
   personalProviderLoginEventsContract, respondPersonalProviderLoginContract, cancelPersonalProviderLoginContract,
-  personalProviderUsageContract, enableProviderCreditsContract, creditsViewContract, type CredentialSpendRow,
+  personalProviderUsageContract, enableProviderCreditsContract, creditsViewContract, listTeamKeysContract, replaceTeamKeyContract, removeTeamKeyContract, type CredentialSpendRow,
 } from '@gitspace/protocol/rpc-contract';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { acrossRelease } from './release-worker.js';
@@ -109,6 +109,18 @@ export function providerCloudProcedures(env: Env, userId: string, ownSpend: stri
     try { return ok({ provider: await changed(input, provider => vault.removeProviderAccount(input.profileId, provider, input.credentialId)) }); }
     catch (error) { return err(errors.OperationFailed({ operation: 'remove provider account', message: message(error) })); }
   });
+  const listKeys = server.implement(listTeamKeysContract).handler(async ({ errors }) => {
+    try { return ok({ keys: await acrossRelease(() => vault.teamKeys()) }); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'list the team’s keys', message: message(error) })); }
+  });
+  const replaceKey = server.implement(replaceTeamKeyContract).handler(async ({ input, errors }) => {
+    try { return ok({ keys: await acrossRelease(() => vault.replaceTeamKey(input.id, input.key)) }); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'replace the key', message: message(error) })); }
+  });
+  const removeKey = server.implement(removeTeamKeyContract).handler(async ({ input, errors }) => {
+    try { return ok({ keys: await acrossRelease(() => vault.removeTeamKey(input.id)) }); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'delete the key', message: message(error) })); }
+  });
   const start = server.implement(startProviderLoginContract).handler(async ({ input, errors }) => {
     try { assertTeamProfile(input.profileId); return ok(await vault.cloudLoginStart(input)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'start provider login', message: message(error) })); }
@@ -144,7 +156,7 @@ export function providerCloudProcedures(env: Env, userId: string, ownSpend: stri
       return ok(input.byConnection ? found : { models: byCompany(found.models), imageModels: byCompany(found.imageModels), decisionModels: byCompany(found.decisionModels) });
     } catch (error) { return err(errors.OperationFailed({ operation: 'list available models', message: message(error) })); }
   });
-  return { list, apiKey: { set }, credits: { enable: creditsEnable }, logout, account: { disable, enable, remove }, login: { start, events, respond, cancel }, usage, serviceUsage, models };
+  return { list, apiKey: { set }, keys: { list: listKeys, replace: replaceKey, remove: removeKey }, credits: { enable: creditsEnable }, logout, account: { disable, enable, remove }, login: { start, events, respond, cancel }, usage, serviceUsage, models };
 }
 
 /** The account's GitSpace credits, read from the platform's `GET /credits` while it offers them. A host with no credits

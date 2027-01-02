@@ -26,7 +26,8 @@ export type InferenceFlow =
   | { kind: 'projects' }
   /** Another model for a role, where several projects use the profile or something stops. */
   | { kind: 'split'; profileId: string; change: RoleChange }
-  /** Allowing less, where something is lost. `gone`: the provider that leaves the list with a connection of the team's. */
+  /** Allowing less, where something is lost. `gone`: the id of the provider that leaves the list with a connection of the
+   * team's. */
   | { kind: 'untick'; profileId: string; what: string; text: string; change: ProfileChange; lost: readonly Lost[]; gone: string | null }
   /** Takes a provider's models off the list and deletes its connections in the profile. */
   | { kind: 'dropProvider'; profileId: string; provider: string }

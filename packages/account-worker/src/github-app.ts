@@ -881,6 +881,35 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return this.state();
   }
 
+  /** Removes the App from GitSpace: uninstalled wherever it is, its keys and the sign-ins through it deleted. An account
+   * GitHub doesn't answer for is named in `left`: GitSpace stops using that one all the same, since the App's own
+   * deletion, which only its owner can do, on `deleteUrl`, ends it. */
+  async removeApp(): Promise<{ state: GitHubState; deleteUrl: string; left: string[]; people: number }> {
+    const app = this.app();
+    if (!app) throw new Error('This team has no GitHub App');
+    const { sql } = this.ctx.storage;
+    const installs = [
+      ...sql.exec<{ id: number; login: string | null }>('SELECT id, account_login AS login FROM installations').toArray(),
+      ...sql.exec<{ id: number; login: string | null }>('SELECT installation_id AS id, account_login AS login FROM unclaimed_installations').toArray(),
+    ];
+    const left: string[] = [];
+    for (const { id, login } of installs) {
+      await this.deleteOnGitHub(id).catch((error: unknown) => {
+        left.push(login ?? 'an account GitHub didn’t name');
+        console.error(JSON.stringify({ event: 'github_app_uninstall_failed', installationId: id, message: error instanceof Error ? error.message : String(error) }));
+      });
+      await this.removeInstallation(id, null);
+    }
+    const { people } = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).removeGitHubApp(app.client_id);
+    this.issued.clear();
+    this.ctx.storage.transactionSync(() => {
+      for (const table of ['app', 'states', 'install_requests', 'uninstalled_installations', 'removed_installations', 'installation_reads', 'person_sign_ins', 'deliveries']) sql.exec(`DELETE FROM ${table}`);
+    });
+    this.changed();
+    const owner = app.owner_kind === 'organization' ? `organizations/${app.owner_login}/` : '';
+    return { state: await this.state(), deleteUrl: `https://github.com/${owner}settings/apps/${app.slug}/advanced`, left, people };
+  }
+
   async dismissUninstalled(installationId: number): Promise<GitHubState> {
     this.ctx.storage.sql.exec('DELETE FROM uninstalled_installations WHERE id = ?', installationId);
     this.changed();

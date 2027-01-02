@@ -251,6 +251,9 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `providers.logout`<br>`providers.account.disable`<br>`providers.account.enable` | `rpc.write` + `account.admin` for clients | F | F | T | F | Tool | Explicit account administration authority; reversible: sign-out disables every active account of the provider, disable and enable change one account and keep its credential and id; credential values must not enter responses or logs. |
 | `providers.account.remove` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | Explicit account administration authority; permanently deletes one account's credential; credential values must not enter responses or logs. |
 | `providers.apiKey.set` | `rpc.write` + `account.admin` for clients | F | T | F | F | Tool | Explicit account administration authority; credential values must not enter responses or logs. |
+| `providers.keys.list` | `rpc.read` + `account.admin` for clients | T | - | - | F | Tool | Every key and sign-in the team stored, once each, with the profiles that keep a copy, deleted ones too: a key's last four characters or an account, never a value. |
+| `providers.keys.replace` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | Writes a new API key over every copy of an old one; credential values must not enter responses or logs. |
+| `providers.keys.remove` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | Permanently deletes every copy of a key or sign-in. |
 | `providers.usage` | `rpc.read` | T | - | - | T | Tool | Reads may contact external provider/catalog APIs; retain filtering, byte limits and safe output handling. |
 | `providers.models` | `rpc.read` | T | - | - | F | Tool | Read saved state or metadata. Secrets/private keys must not enter outputs; status is not a live probe unless explicitly documented. |
 
@@ -283,6 +286,12 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `github.person.signIn`<br>`github.person.connect` | `rpc.write` | F | F | F | T | Excluded | Signing in with the App is a browser redirect; `connect` finishes only the caller's own sign-in state. |
 | `github.person.token.set` | `rpc.write` | F | T | T | T | Tool | Stores a fine-grained token as the caller's after GitHub names its login; the token never enters responses or logs. |
 | `github.person.disconnect` | `rpc.write` | F | T | T | F | Tool | Forgets one of the caller's tokens; GitHub keeps the authorization. |
+
+### github.app
+
+| Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
+|---|---|---|---|---|---|---|---|
+| `github.app.remove` | `rpc.write` + `account.admin` + `operator.decide` for clients | F | T | F | T | Tool | Uninstalls the team's App from every account, ends the sign-ins made through it and deletes its keys. GitHub deletes the App itself only on its own page, which the answer links. |
 
 ### slack
 
@@ -328,6 +337,7 @@ Every change here appends a row to the vault's account audit table. Account-scop
 | `people.left.leaveWorkspaces`<br>`people.left.leaveProject`<br>`people.left.deleteStored` | `rpc.write` + `account.admin` for clients | F | F/F/T | T | F | Tool | Owner or Admin. Settles what somebody who left: their workspaces stay free, a project stays without a Lead, or their stored scripts, skills and secrets are deleted for good. |
 | `people.signInLink` | `devices.manage` + `account.admin` for clients | F | T | F | F | Excluded | Owner only. A link that signs a person without a passkey in, once, within a day; the caller's browser signs it and a `team.sign-in-link.create` step-up names it. For three days after somebody else ended the person's last passkey, another Owner than who ended it, or the recovery key. Tells every Owner and the person. |
 | `people.cutOff` | `devices.manage` | F | T | T | F | Tool | Own, or anyone's for an Owner or Admin, an Owner's for an Owner only. Revokes the devices, passkeys, MCP clients, computers and Chromes named, all or none, on one `team.device.lost` step-up over exactly that list; the requesting device is refused. |
+| `people.disconnectApps` | `devices.manage` | F | T | T | T | Tool | Own, or for an Owner or Admin everybody's and the team's plugins. Revokes every MCP client at once, the caller's with them, and takes back what plugins sign in with, the bots' when asked; a plugin stays and waits for a new sign-in, and one that uses a stored key is turned off. An Owner's stay when an Admin asks, and the answer names them. Each is audited. |
 | `people.news`<br>`people.clearNews` | `rpc.read`<br>`rpc.write` | T/F | -/F | -/T | F | Tool | Owner or Admin. Who joined, left or changed projects by GitHub, until the caller clears it. |
 | `people.presence` | `rpc.read` | T | - | - | F | Tool | Online while a tab holds the account directory socket open. Full presence (since, the workspace the newest tab shows when the caller sees its project, last connect) for the caller and people sharing a project with them; online or offline only for anyone else. |
 | `people.connections` | `rpc.read` | T | - | - | F | Tool | A person's devices, passkeys, MCP clients and plugin sign-ins; no credential material. `signInLink` adds why a sign-in link for them waits. Own, or anyone's for an Owner or Admin. |

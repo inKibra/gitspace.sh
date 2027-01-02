@@ -29,6 +29,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "github.request.cancel": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "github.installation.confirm": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "github.installation.uninstall": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  "github.app.remove": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   "github.uninstalled.dismiss": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "github.removed.clear": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "github.person.set": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -184,6 +185,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "people.left.deleteStored": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
   "people.signInLink": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "people.cutOff": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+  "people.disconnectApps": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true },
   "people.news": { "readOnlyHint": true, "openWorldHint": false },
   "people.clearNews": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "bots.update": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
@@ -423,6 +425,9 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "providers.keys.list": { readOnlyHint: true, openWorldHint: false },
+  "providers.keys.replace": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  "providers.keys.remove": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   "providers.apiKey.set": {
     "readOnlyHint": false,
     "destructiveHint": true,

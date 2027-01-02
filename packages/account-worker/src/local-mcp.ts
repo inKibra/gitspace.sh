@@ -553,6 +553,18 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
     return saved;
   }
 
+  /** What a connection signed in with was taken back: it waits for a new sign-in, and one in progress comes to nothing. Or
+   * it is turned `off`, where there is no sign-in to ask for. Written over any revision: a status an agent's call saves
+   * meanwhile changes nothing about it. */
+  takeBack(principalId: string, connectionId: string, how: 'sign-in' | 'off'): void {
+    const current = this.get(principalId, connectionId);
+    if (!current) return;
+    const [enabled, status, message] = how === 'off' ? [0, current.status, current.statusMessage] : [current.enabled ? 1 : 0, 'sign-in-required', 'Sign in to connect'];
+    this.ctx.storage.sql.exec('UPDATE mcp_connections SET enabled=?,status=?,status_message=?,revision=revision+1,updated_at=? WHERE principal_id=? AND connection_id=?', enabled, status, message, new Date().toISOString(), principalId, connectionId);
+    this.ctx.storage.sql.exec('DELETE FROM composio_authorizations WHERE principal_id=? AND connection_id=? AND consumed_at IS NULL', principalId, connectionId);
+    this.savedOver(current);
+  }
+
   /** Keeps the tools a connection's server last listed (`mcp_discover`'s listing), so they stay listed while the
    * machine hosting it is offline. Changes no revision: it is an observation, as a status is. */
   recordTools(principalId: string, connectionId: string, tools: unknown): void {

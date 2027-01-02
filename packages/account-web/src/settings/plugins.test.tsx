@@ -12,8 +12,9 @@ import { PluginsSettings } from './plugins.js';
 const rpc = vi.hoisted(() => ({
   list: vi.fn(), create: vi.fn(), remove: vi.fn(), setEnabled: vi.fn(), signIn: vi.fn(), test: vi.fn(), grants: vi.fn(), own: vi.fn(), put: vi.fn(), discover: vi.fn(),
   setup: vi.fn(), catalog: vi.fn(), authorize: vi.fn(), tools: vi.fn(), updateTools: vi.fn(), disconnect: vi.fn(), assistant: vi.fn(), setAssistant: vi.fn(),
+  disconnectApps: vi.fn(),
 }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { mcp: {
+vi.mock('../rpc-client.js', () => ({ rpcClient: { people: { disconnectApps: rpc.disconnectApps }, mcp: {
   discover: rpc.discover, connections: { list: rpc.list, create: rpc.create, delete: rpc.remove, setEnabled: rpc.setEnabled, signIn: rpc.signIn, test: rpc.test }, grants: { list: rpc.grants, own: rpc.own, put: rpc.put },
   assistant: { get: rpc.assistant, set: rpc.setAssistant },
   composio: { setup: { get: rpc.setup }, catalog: rpc.catalog, authorize: rpc.authorize, tools: rpc.tools, updateTools: rpc.updateTools, disconnect: rpc.disconnect },
@@ -419,4 +420,23 @@ it('says Composio has no key, and only Owners and Admins can set one', async () 
   expect(row('team:github')?.textContent).toContain('No Composio key');
   await click('Set up Composio…');
   expect(dialog()?.textContent).toContain('It can’t be viewed after saving.');
+});
+
+it('disconnects a Member’s own plugins or everybody’s, and shows which ask to be signed in to again', async () => {
+  rpc.disconnectApps.mockImplementation(async ({ everyone }: { everyone: boolean }) => {
+    connections = connections.map((entry) => entry.transport.type !== 'composio' || (!everyone && entry.scope === 'team') ? entry : { ...entry, status: 'sign-in-required' });
+    return ok({ apps: 0, plugins: 1, off: everyone ? ['Error tracker'] : [], failed: [], kept: [] });
+  });
+  await render('member', 'yours');
+  expect(button('Disconnect everybody’s…')).toBeUndefined();
+  await click('Disconnect all of mine…');
+  await click('Disconnect all of mine');
+  expect(rpc.disconnectApps).toHaveBeenLastCalledWith({ everyone: false, apps: true, plugins: true, bots: false });
+  expect(row('mine:linear')?.textContent).toContain('Sign in needed');
+  await render('owner', 'team');
+  await click('Disconnect everybody’s…');
+  await click('Disconnect everybody’s');
+  expect(rpc.disconnectApps).toHaveBeenLastCalledWith({ everyone: true, apps: true, plugins: true, bots: true });
+  expect(dialog()?.textContent).toContain('Error tracker uses a key and is turned off.');
+  expect(row('team:github')?.textContent).toContain('Sign in needed');
 });

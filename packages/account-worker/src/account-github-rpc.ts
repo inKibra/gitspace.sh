@@ -1,7 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { normalizeRemoteRepositoryUrl, type GitSpaceRpcContext } from '@gitspace/protocol';
 import {
-  githubAppRotateKeyContract, githubAppStartContract, githubInstallationConfirmContract, githubInstallationUninstallContract, githubInstallStartContract, githubPersonConnectContract,
+  githubAppRemoveContract, githubAppRotateKeyContract, githubAppStartContract, githubInstallationConfirmContract, githubInstallationUninstallContract, githubInstallStartContract, githubPersonConnectContract,
   githubPersonDisconnectContract, githubPersonEmailContract, githubPersonGetContract, githubPersonSetContract, githubPersonSignInContract, githubPersonTokenSetContract,
   githubProjectAccessContract, githubRemoteAccessContract, githubRemovedClearContract, githubRepositoryAccessContract, githubRequestCancelContract, githubRequestRecordContract,
   githubStateContract, githubUninstalledDismissContract,
@@ -33,6 +33,10 @@ export function githubCloudProcedures(env: Env, viewer: ProjectViewer) {
   const rotateKey = server.implement(githubAppRotateKeyContract).handler(async ({ input, errors }) => {
     try { return ok(await github.rotateKey(input.privateKey)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'replace GitHub App key', message: message(error) })); }
+  });
+  const removeApp = server.implement(githubAppRemoveContract).handler(async ({ errors }) => {
+    try { return ok(await acrossRelease(() => github.removeApp())); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'remove the GitHub App', message: message(error) })); }
   });
   const startInstall = server.implement(githubInstallStartContract).handler(async ({ input, errors }) => {
     try { return ok(await github.startInstall(input.projectId)); }
@@ -124,7 +128,7 @@ export function githubCloudProcedures(env: Env, viewer: ProjectViewer) {
     } catch (error) { return err(errors.OperationFailed({ operation: 'check repository access', message: message(error) })); }
   });
   return {
-    state, app: { start: startApp, rotateKey }, install: { start: startInstall }, request: { cancel: cancelRequest, record: recordRequest },
+    state, app: { start: startApp, rotateKey, remove: removeApp }, install: { start: startInstall }, request: { cancel: cancelRequest, record: recordRequest },
     installation: { confirm, uninstall }, uninstalled: { dismiss: dismissUninstalled }, removed: { clear: clearRemoved },
     person: { get: getPerson, email: personEmail, set: setPerson, signIn, connect, token: { set: setToken }, disconnect }, projectAccess,
     repositoryAccess, remoteAccess,

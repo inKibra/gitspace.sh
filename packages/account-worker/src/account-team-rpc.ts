@@ -7,7 +7,7 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { decodeDeviceInviteToken, type GitSpaceRpcContext, type SignedDeviceInvite } from '@gitspace/protocol';
 import {
-  listPeopleContract, getPersonContract, setPersonAccountRoleContract, removePersonContract, createSignInLinkContract, cutOffContract,
+  listPeopleContract, getPersonContract, setPersonAccountRoleContract, removePersonContract, createSignInLinkContract, cutOffContract, disconnectAppsContract,
   listLeftContract, leaveLeftWorkspacesContract, leaveLeftProjectContract, deleteLeftStoredContract,
   listPresenceContract, getPersonConnectionsContract, revokePersonCredentialContract, listPrincipalNoticesContract, listPersonalStarsContract, setPersonalStarContract,
   listProjectMembersContract, addProjectMemberContract, setProjectMemberRoleContract, removeProjectMemberContract, joinProjectContract,
@@ -30,6 +30,7 @@ import type { AuditConfirmation } from './audit-batch.js';
 import { sponsorRequestProcedures } from './account-sponsor-requests-rpc.js';
 import { joinCloudProcedures } from './account-join-rpc.js';
 import { deleteStored, finishOpenLeavings, leaveProject, leaveTeam, leftBehind, signOutPlugin } from './leaving.js';
+import { resetPlugins } from './plugin-reset.js';
 import { appendAuditBestEffort } from './turn-starters.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -279,6 +280,21 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       return ok({ principalId, passkeysLeft, failed });
     } catch (error) { return err(errors.OperationFailed({ operation: 'cut off the device', message: message(error) })); }
   });
+  /** Disconnects one's own apps over MCP and plugins, or everybody's and the team's. The plugins go first: the app that
+   * asks may be one of those that end. */
+  const disconnectApps = server.implement(disconnectAppsContract).handler(async ({ input: { everyone, apps, plugins, bots }, errors }) => {
+    try {
+      const why = everyone ? whyAccount(actor.accountRole, 'account.team') ?? (plugins ? whyAccount(actor.accountRole, 'account.connections') : null) : null;
+      if (why) throw new Error(why);
+      const reset = plugins ? await resetPlugins(env, vaultActor, { everyone, bots }) : { plugins: 0, off: [], failed: [], kept: [] };
+      const ended = apps ? await acrossRelease(() => vault.disconnectApps({ actor: vaultActor, everyone, bots })) : { apps: 0, kept: [] };
+      const kept = new Set([...reset.kept, ...ended.kept]), people = kept.size === 0 ? [] : await vault.teamPeople();
+      return ok({
+        apps: ended.apps, plugins: reset.plugins, off: reset.off, failed: reset.failed,
+        kept: people.flatMap(({ principalId, displayName, email }) => kept.has(principalId) ? [displayName ?? email ?? 'An Owner'] : []),
+      });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'disconnect the apps', message: message(error) })); }
+  });
   /** Everyone on the account, as the caller may see them (`UserProjectIndexDO.presence`). */
   const presence = server.implement(listPresenceContract).handler(async ({ errors }) => {
     try {
@@ -510,7 +526,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   return {
     people: {
       list, get, setAccountRole, remove, presence, connections, revoke: revokeCredential, notices, stars, setStar, news: github.news, clearNews: github.clearNews,
-      left: { list: left, leaveWorkspaces, leaveProject: leaveLeaderless, deleteStored: deleteLeftStored }, signInLink, cutOff,
+      left: { list: left, leaveWorkspaces, leaveProject: leaveLeaderless, deleteStored: deleteLeftStored }, signInLink, cutOff, disconnectApps,
     },
     bots: { create: createBot, update: updateBot, reassign: reassignBot, secretRequests: sponsorRequestProcedures(env, userId, viewer, actor.deviceId, confirmation) },
     projects: { members: { list: members, add, setRole, remove: removeMember, join, followGitHub: github.followGitHub } },

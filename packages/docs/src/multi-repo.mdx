@@ -105,4 +105,6 @@ The copy offers the Git host that key and no other: keys and settings in the com
 
 The team has one GitHub App, created and installed by an Owner under **Settings › GitHub**. The page lists each organization by what it waits for: installs to confirm, requests an organization's owner has yet to approve, and installs in use. Choose one to see the repositories it reaches and the projects that use them.
 
+An Owner can take the App away again with **Remove the App…** on that page. GitSpace uninstalls it from every organization, ends the sign-ins people made through it, and deletes its keys. Automations on GitHub events, checks, pushes through the App and joining with GitHub stop. Only GitHub can delete the App itself, so the page then links to where its owner does that. Afterwards you can create a new one.
+
 GitSpace remembers which repository on GitHub a project was connected to, not only its name. You can rename or move it there. If a different repository takes its old name, GitSpace doesn't read or push to it for the project, and links opened with GitHub access let nobody in by it. An Owner or Admin settles it under **Settings › People & roles**: **Choose another** points the project at the right repository, and **It's the right one** uses the one that has the name now.

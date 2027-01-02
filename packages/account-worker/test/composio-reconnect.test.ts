@@ -1,5 +1,6 @@
 import { env, SELF } from 'cloudflare:test';
 import { signComposioState } from '../src/application.js';
+import { resetPlugins } from '../src/plugin-reset.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest } from '@gitspace/protocol';
 import { parse, stringify } from 'devalue';
@@ -69,7 +70,9 @@ function composio(): FakeComposio {
       });
     }),
     http.delete('https://backend.composio.dev/*/connected_accounts/:id', ({ params }) => {
-      deleted.push(String(params.id));
+      const id = String(params.id);
+      if (deleted.includes(id)) return HttpResponse.json({ error: { message: 'not found' } }, { status: 404 });
+      deleted.push(id);
       return HttpResponse.json({ success: true });
     }),
   );
@@ -134,6 +137,35 @@ describe('Composio plugin reconnect', () => {
     expect(connectionView.parse(await rpc('mcp.connections.status', { scope: 'team', connectionId })).value).toEqual(before);
     expect(before.transport.connectedAccountId).toBe(first);
     expect(fake.deleted).toEqual([]);
+  });
+
+  it('takes the account back with everybody’s plugins, and the same plugin works again once somebody signs in', async () => {
+    const rpc = await signedRpc(), fake = composio();
+    const { connectionId, first } = await expiredGmail(rpc, fake), owner = { principalId: env.ACCOUNT_ID, deviceId: 'browser', stepUp: null };
+    // A window somebody left open before comes to nothing.
+    authorizationView.parse(await rpc('mcp.composio.reconnect', { scope: 'team', connectionId }));
+    const open = fake.callbacks.at(-1) ?? '';
+
+    expect(await resetPlugins(env, owner, { everyone: true, bots: true })).toEqual({ plugins: 1, off: [], failed: [], kept: [] });
+    const status = async () => connectionView.parse(await rpc('mcp.connections.status', { scope: 'team', connectionId })).value;
+    expect(await status()).toMatchObject({ status: 'sign-in-required', transport: { connectedAccountId: first } });
+    expect(fake.deleted).toEqual([first]);
+    for (const id of fake.accounts.keys()) if (id !== first) fake.accounts.set(id, 'ACTIVE');
+    expect((await SELF.fetch(open)).status).toBe(400);
+    expect((await status()).status).toBe('sign-in-required');
+
+    authorizationView.parse(await rpc('mcp.composio.reconnect', { scope: 'team', connectionId }));
+    const last = [...fake.accounts.keys()].at(-1) ?? '';
+    fake.accounts.set(last, 'ACTIVE');
+    expect((await SELF.fetch(fake.callbacks.at(-1) ?? '')).status).toBe(200);
+    expect(await status()).toMatchObject({ status: 'ready', transport: { connectedAccountId: last } });
+  });
+
+  it('turns the plugin off when Composio does not end its account', async () => {
+    const rpc = await signedRpc(), { connectionId } = await expiredGmail(rpc, composio());
+    network.use(http.delete('https://backend.composio.dev/*/connected_accounts/:id', () => HttpResponse.json({ error: { message: 'no' } }, { status: 400 })));
+    expect(await resetPlugins(env, { principalId: env.ACCOUNT_ID, deviceId: 'browser', stepUp: null }, { everyone: true, bots: true })).toEqual({ plugins: 1, off: [], failed: ['Work Gmail'], kept: [] });
+    expect((await env.USER_MCP_CONNECTIONS.getByName(env.ACCOUNT_ID).get(env.ACCOUNT_ID, connectionId))?.enabled).toBe(false);
   });
 
   it('completes a non-owner principal\'s authorization in that principal\'s connections, with the account\'s Composio key', async () => {

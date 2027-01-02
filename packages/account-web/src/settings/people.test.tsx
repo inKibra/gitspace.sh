@@ -560,6 +560,18 @@ it('cuts off exactly what is ticked of a lost device, and goes on to a sign-in l
   expect(dialog()?.textContent).toContain('You ended Mina’s last passkey.');
 });
 
+it('disconnects everybody’s apps and plugins for an Admin, which a Member isn’t offered', async () => {
+  answers('people.disconnectApps', { apps: 4, plugins: 1, off: [], failed: [], kept: ['Maya Park'] });
+  await renderAs('mina', 'member');
+  expect(button('Disconnect everybody’s…')).toBeUndefined();
+  await renderAs('theo', 'admin');
+  await click('Disconnect everybody’s…');
+  await click('Disconnect everybody’s');
+  expect(sent('people.disconnectApps')).toEqual([{ everyone: true, apps: true, plugins: true, bots: true }]);
+  expect(line()).toContain('Disconnected 4 apps and 1 plugin.');
+  expect(dialog()?.textContent).toContain('What Maya Park connected stays.');
+});
+
 it('offers no link after a revoked last passkey unless asked, and tells an Admin who can make one', async () => {
   answers('people.revoke', { kind: 'passkey', id: 'key-1', revokedAt: stamp });
   await render();

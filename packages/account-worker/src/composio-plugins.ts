@@ -122,7 +122,10 @@ export class ComposioPluginGateway implements ComposioPluginProvider {
     };
   }
 
+  /** Deletes a connected account; one Composio no longer has is gone already. */
   async disconnect(connectedAccountId: string): Promise<void> {
-    await (await sdk(this.env, this.accountApiKey)).connectedAccounts.delete(connectedAccountId);
+    try { await (await sdk(this.env, this.accountApiKey)).connectedAccounts.delete(connectedAccountId); } catch (error) {
+      if (!(error instanceof Error && 'status' in error && error.status === 404)) throw error;
+    }
   }
 }

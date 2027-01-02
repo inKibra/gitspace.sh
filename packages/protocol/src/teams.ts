@@ -582,6 +582,9 @@ export const PROCEDURE_POLICY = {
   'providers.account.enable': inference,
   'providers.account.remove': inference,
   'providers.apiKey.set': inference,
+  'providers.keys.list': inference,
+  'providers.keys.replace': inference,
+  'providers.keys.remove': inference,
   'providers.credits.enable': inference,
   'providers.usage': view,
   'providers.serviceUsage': view,
@@ -710,6 +713,7 @@ export const PROCEDURE_POLICY = {
   'github.state': view,
   'github.app.start': source,
   'github.app.rotateKey': source,
+  'github.app.remove': source,
   'github.install.start': source,
   'github.request.cancel': source,
   'github.request.record': source,
@@ -979,6 +983,8 @@ export const PROCEDURE_POLICY = {
   'people.signInLink': { account: 'account.team' },
   // Anyone cuts off their own; another person's takes the vault's `whyRevokeCredential`.
   'people.cutOff': personal,
+  // One's own; everybody's takes Manage the team, which the handler asks for.
+  'people.disconnectApps': personal,
   'people.news': { account: 'account.team' },
   'people.clearNews': { account: 'account.team' },
   // Owners and Admins create bots and manage every bot (`whyManageBot`, Q-B9).

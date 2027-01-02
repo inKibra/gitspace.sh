@@ -23,6 +23,8 @@ const DIRECT_ACTIONS = {
   'person.role': 'team',
   'person.remove': 'team',
   'credential.revoke': 'team',
+  /** A plugin of the team's, with everybody's (`people.disconnectApps`). */
+  'plugin.disconnect': 'team',
   'domain.add': 'team',
   'domain.remove': 'team',
   /** The team named, or its name taken away: `name` and `before`, each null for none. */
@@ -296,6 +298,9 @@ export const PROCEDURE_AUDIT = {
   'providers.account.enable': resource,
   'providers.account.remove': resource,
   'providers.apiKey.set': resource,
+  'providers.keys.list': null,
+  'providers.keys.replace': resource,
+  'providers.keys.remove': resource,
   'providers.credits.enable': resource,
   'providers.usage': null,
   'providers.serviceUsage': null,
@@ -331,6 +336,7 @@ export const PROCEDURE_AUDIT = {
   'people.left.deleteStored': team,
   'people.signInLink': team,
   'people.cutOff': team,
+  'people.disconnectApps': team,
   'people.news': null,
   'people.clearNews': own,
   'bots.create': handler('bot'),
@@ -485,6 +491,7 @@ export const PROCEDURE_AUDIT = {
   'github.state': null,
   'github.app.start': resource,
   'github.app.rotateKey': resource,
+  'github.app.remove': resource,
   'github.install.start': resource,
   'github.request.cancel': resource,
   'github.request.record': resource,
@@ -893,6 +900,8 @@ const SAID: Readonly<Record<string, string>> = {
   'providers.account.enable': 'Turned on a model provider account of the team’s',
   'providers.account.remove': 'Removed a model provider account of the team’s',
   'providers.apiKey.set': 'Set an API key of the team’s for a model provider',
+  'providers.keys.replace': 'Replaced a key of the team’s for a model provider everywhere',
+  'providers.keys.remove': 'Deleted a key or sign-in of the team’s for a model provider everywhere',
   'providers.credits.enable': 'Turned on GitSpace credits',
   'personal.providers.login.start': 'Started connecting a model provider of their own',
   'personal.providers.login.respond': 'Answered a model provider’s sign-in of their own',
@@ -964,6 +973,7 @@ const SAID: Readonly<Record<string, string>> = {
   'storageIncidents.pause': 'Paused the storage of a workspace or project',
   'github.app.start': 'Started making the GitHub App',
   'github.app.rotateKey': 'Changed the GitHub App’s key',
+  'github.app.remove': 'Removed the GitHub App',
   'github.install.start': 'Started installing the GitHub App',
   'github.request.cancel': 'Canceled a GitHub request',
   'github.request.record': 'Recorded a GitHub request',
@@ -1094,6 +1104,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'credential.revoke': said = text(detail, 'reason') === 'api-clients-ended'
       ? `Revoked ${possessive(subject)} API client ${text(detail, 'label')}: API clients ended 30 days after bots replaced them`
       : `Revoked ${possessive(subject)} ${text(detail, 'kind').replace('-', ' ')} ${text(detail, 'label')}`; break;
+    case 'plugin.disconnect': said = `Disconnected the team’s plugin ${text(detail, 'label')}`; break;
     case 'domain.add': said = `Allowed invitations to ${allowedEntryLabel(text(detail, 'domain'))}`; break;
     case 'domain.remove': said = `Stopped allowing invitations to ${allowedEntryLabel(text(detail, 'domain'))}`; break;
     case 'team.onboarding': said = `Changed what new people do${text(detail, 'title') ? `: ${text(detail, 'title')}` : ''}`; break;

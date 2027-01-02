@@ -54,7 +54,7 @@ function RenameDialog({ desk, flow: { profileId }, onClose }: DialogProps<'renam
 
 function DeleteDialog({ desk, flow: { profileId }, onClose, onGone }: DialogProps<'rename' | 'delete' | 'default'> & { onGone(): void }) {
   const used = desk.usedIn(profileId), { read } = useAutomations(used), profile = desk.team.profiles.find(({ id }) => id === profileId), to = defaultProfile(desk.team), next = to ? desk.open(to.id) : null;
-  const count = desk.reads.reads.get(profileId)?.accounts.length ?? 0, names = used.map(desk.nameOf), name = profile?.name ?? '';
+  const connected = desk.reads.reads.get(profileId), count = connected?.accounts.length ?? 0, stored = connected?.accounts.filter(({ provider }) => !connected.catalog.provider(provider).connect.credits).length ?? 0, names = used.map(desk.nameOf), name = profile?.name ?? '';
   return <ActionDialog id="delete-profile" title={`Delete ${name}?`} label="Delete profile" act={async () => {
     const refusal = await closing(desk.act(() => desk.inference.remove(profileId), `${name} is deleted.`), onClose);
     if (refusal === null) onGone();
@@ -62,6 +62,7 @@ function DeleteDialog({ desk, flow: { profileId }, onClose, onGone }: DialogProp
   }} onClose={onClose}>
     <Text>{used.length ? `${places(names)} ${used.length === 1 ? 'uses' : 'use'} the team’s default, ${to?.name ?? ''}, from the next message.` : 'No project uses it.'}</Text>
     {count ? <Text>{count === 1 ? 'Its connection is' : `Its ${count} connections are`} turned off. Work running on {count === 1 ? 'it' : 'them'} now may fail.</Text> : null}
+    {stored ? <Text>{stored === 1 ? 'Its key or sign-in stays' : `Its ${stored} keys and sign-ins stay`} stored. To delete {stored === 1 ? 'it' : 'them'}, use Keys and sign-ins on the Inference page.</Text> : null}
     {desk.team.assistant.profileId === profileId ? <Text>Personal agents use the team’s default then.</Text> : null}
     <StopsNote lines={stopping(desk, used.map((projectId) => ({ projectId, to: next })), read?.automations ?? [])} />
     {used.length ? <AutomationsNote read={read} nameOf={desk.nameOf} /> : null}
@@ -152,10 +153,10 @@ function SplitDialog({ desk, flow: { profileId, change }, onClose, onFlow }: Dia
 }
 
 function UntickDialog({ desk, flow: { profileId, what, text, change, lost, gone }, onClose }: DialogProps<'untick'>) {
-  const used = desk.usedIn(profileId), name = desk.team.profiles.find(({ id }) => id === profileId)?.name ?? '';
+  const used = desk.usedIn(profileId), name = desk.team.profiles.find(({ id }) => id === profileId)?.name ?? '', left = gone === null ? undefined : desk.open(profileId)?.profile.catalog.provider(gone);
   return <ActionDialog id="stop-allowing" title={`Stop allowing ${what}?`} label="Stop allowing it" act={() => closing(desk.save(profileId, text, change), onClose)} onClose={onClose}>
     {lost.length ? <>{used.length ? <Text>{name} is used in {places(used.map(desk.nameOf))}.</Text> : null}<LostList title="What this changes" lost={lost} /></> : <Hint>No role uses it now.</Hint>}
-    {gone ? <Text>The team’s connection to {gone} stays, and nothing uses it. You can remove it from the profile with its connections.</Text> : null}
+    {left ? <Text>The team’s connection to {left.name} stays{left.connect.credits ? '' : ', and its key or sign-in stays stored'}. To {left.connect.credits ? 'turn it off' : 'delete it'}, remove {left.name} from the profile.</Text> : null}
   </ActionDialog>;
 }
 /** Takes a provider out of a profile: its models leave the list first, so that nothing starts on it any more, then its
@@ -164,7 +165,10 @@ function DropProviderDialog({ desk, flow: { profileId, provider: id }, onClose }
   const used = desk.usedIn(profileId), { read } = useAutomations(used), refreshNeeds = useRefreshNeedsYou(), open = desk.open(profileId);
   if (!open) return null;
   const { stored, profile } = open, { name, connect } = profile.catalog.provider(id), change = allowing(profile.catalog.providers, id, []);
-  const accounts = open.read.accounts.filter((account) => account.provider === id), lost = losing(desk, open, change, read?.automations ?? []), text = `${name} is removed from ${stored.name}.`;
+  const accounts = open.read.accounts.filter((account) => account.provider === id), lost = losing(desk, open, change, read?.automations ?? []);
+  const count = accounts.length, type = accounts.every((account) => account.type === 'api_key') ? 'key' : 'sign-in', mixed = new Set(accounts.map((account) => account.type)).size > 1;
+  const deleted = count === 1 ? `its ${type} is` : `its ${mixed ? `${count} keys and sign-ins` : plural(count, type)} are`;
+  const text = accounts.length && !connect.credits ? `${name} is removed from ${stored.name}, and ${deleted} deleted there.` : `${name} is removed from ${stored.name}.`;
   const act = async (): Promise<string | null> => {
     if (!accounts.length) return closing(desk.save(profileId, text, change), onClose);
     const refusal = await desk.act(async () => {
@@ -179,7 +183,7 @@ function DropProviderDialog({ desk, flow: { profileId, provider: id }, onClose }
   };
   return <ActionDialog id="drop-provider" title={`Remove ${name} from ${stored.name}?`} label="Remove" act={act} onClose={onClose}>
     {lost.length ? <>{used.length ? <Text>{stored.name} is used in {places(used.map(desk.nameOf))}.</Text> : null}<LostList title="What this changes" lost={lost} /></> : <Hint>No role uses it now.</Hint>}
-    {accounts.length ? <Text>{connect.credits ? 'The team’s credits are turned off here. The balance stays.' : `${accounts.length === 1 ? 'Its connection is' : `Its ${accounts.length} connections are`} deleted here. Other profiles keep theirs.`}</Text> : null}
+    {accounts.length ? <Text>{connect.credits ? 'The team’s credits are turned off here. The balance stays.' : `${deleted.slice(0, 1).toUpperCase()}${deleted.slice(1)} deleted from ${stored.name}. Other profiles keep theirs.`}</Text> : null}
     {used.length ? <AutomationsNote read={read} nameOf={desk.nameOf} /> : null}
   </ActionDialog>;
 }

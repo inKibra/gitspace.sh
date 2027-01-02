@@ -216,10 +216,7 @@ export async function signOutPlugin(env: Env, principalId: string, plugin: McpCo
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const store = principalObject(env.USER_MCP_CONNECTIONS, principalId);
   if (plugin.transport.type === 'composio') {
-    try { await new ComposioPluginGateway(env, await vault.getProviderSecret('composio')).disconnect(plugin.transport.connectedAccountId); } catch (error) {
-      // Disconnected before, by a call that did not get to remove it here.
-      if (!(error instanceof Error && 'status' in error && error.status === 404)) throw error;
-    }
+    await new ComposioPluginGateway(env, await vault.getProviderSecret('composio')).disconnect(plugin.transport.connectedAccountId);
     await store.delete(principalId, plugin.id, plugin.revision);
     return true;
   }

@@ -5,6 +5,7 @@ import { whyAccount, type AccountRole } from '@gitspace/protocol/teams';
 import { Button } from '@gitspace/ui';
 import type { ReactNode } from 'react';
 import { rpcClient } from '../rpc-client.js';
+import { DisconnectAppsDialog } from './disconnect-apps.js';
 import { AddMemberDialog, CancelInviteDialog, CreateBotDialog, DomainsDialog, InviteDialog, LostDeviceDialog, NewLinkDialog, OffProjectDialog, RemovePersonDialog, SignInLinkDialog, TeamRoleDialog } from './people-flows.js';
 import { InstallAgain, JoinDialog, JoinFixDialog, JoinOffDialog, LetBackDialog, LetInDialog, SettleKeptOutDialog } from './people-join.js';
 import { DeleteStoredDialog, KeepAutomationDialog, LeftMachineGiveDialog, LeftMachineRemoveDialog, LeftWorkspacesDialog, PickLeadDialog, type PausedAutomation } from './people-left.js';
@@ -17,7 +18,7 @@ import { personName, RevokeCredentialDialog, type RevokeTarget } from './team-fl
 import { ActionDialog, FlowDialog } from './team-kit.js';
 
 export type PeopleFlow =
-  | { kind: 'invite'; email: string } | { kind: 'new-link' | 'cancel-invite'; invite: TeamInvite } | { kind: 'domains' }
+  | { kind: 'invite'; email: string } | { kind: 'new-link' | 'cancel-invite'; invite: TeamInvite } | { kind: 'domains' | 'disconnect-apps' }
   | { kind: 'add-member'; projectId: string | null }
   /** `roleId` null takes them out. */
   | { kind: 'off-project'; person: PersonView; projectId: string; roleId: string | null }
@@ -43,6 +44,7 @@ export function PeopleDialog({ scene, flow, onFlow, onClose }: { scene: PeopleSc
     case 'new-link': return <NewLinkDialog {...shared} invite={flow.invite} />;
     case 'cancel-invite': return <CancelInviteDialog {...shared} invite={flow.invite} />;
     case 'domains': return <DomainsDialog {...shared} />;
+    case 'disconnect-apps': return <DisconnectAppsDialog everyone line={scene} onChanged={scene.reload} onClose={onClose} />;
     case 'add-member': return <AddMemberDialog {...shared} projectId={flow.projectId} />;
     case 'off-project': return <OffProjectDialog {...shared} person={flow.person} projectId={flow.projectId} roleId={flow.roleId} />;
     case 'team-role': return <TeamRoleDialog {...shared} person={flow.person} to={flow.to} />;

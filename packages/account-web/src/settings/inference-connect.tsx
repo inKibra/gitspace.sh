@@ -40,7 +40,7 @@ export type Whose = 'team' | 'you' | 'bot';
 const WHOSE: Readonly<Record<Whose, string>> = { team: 'the team’s', you: 'your', bot: 'its' };
 const capital = (text: string): string => `${text.slice(0, 1).toUpperCase()}${text.slice(1)}`;
 
-function KeyDialog({ title, description, provider, label, note, act, onClose }: { title: string; description: string; provider: ModelProvider; label: string; note: ReactNode; act(key: string): Promise<string | null>; onClose(): void }) {
+export function KeyDialog({ title, description, provider, label, note, act, onClose }: { title: string; description: string; provider: ModelProvider; label: string; note: ReactNode; act(key: string): Promise<string | null>; onClose(): void }) {
   const [key, setKey] = useState('');
   const [also, setAlso] = useState('');
   const extra = ALSO[provider.company];
@@ -231,11 +231,11 @@ export function useConnections({ store, catalog, accounts, whose, where = null, 
     })() : null}
     {open?.kind === 'off' ? <ActionDialog id="account-off" title={`Turn off ${WHOSE[whose]} ${credentialName(catalog.provider(open.account.provider), open.account.type)}?`} description={open.account.type === 'oauth' ? open.account.label : undefined} label="Turn off"
       act={() => act(() => store.disable(open.account), `${own(open.account)} is off.`, () => turn([open.account], 'on'))} onClose={close}>
-      {losing(open.account)}<Hint>It stays connected. You can turn it on again.</Hint>
+      {losing(open.account)}<Hint>{catalog.provider(open.account.provider).connect.credits ? 'It stays connected.' : `The ${open.account.type === 'oauth' ? 'sign-in' : 'key'} stays stored.`} You can turn it on again.</Hint>
     </ActionDialog> : null}
     {open?.kind === 'drop' ? <ActionDialog id="account-drop" title={`Disconnect ${WHOSE[whose]} ${credentialName(catalog.provider(open.account.provider), open.account.type)}?`} description={open.account.type === 'oauth' ? open.account.label : undefined} label="Disconnect"
-      act={() => act(() => store.remove(open.account), `${own(open.account)} is disconnected.`)} onClose={close}>
-      {losing(open.account)}<Hint>{catalog.provider(open.account.provider).connect.credits ? 'The balance stays.' : open.account.type === 'oauth' ? 'The subscription itself carries on.' : 'The key itself works until you delete it where you made it.'}</Hint>
+      act={() => act(() => store.remove(open.account), `${own(open.account)} is ${catalog.provider(open.account.provider).connect.credits ? 'disconnected' : `deleted from ${where ?? 'GitSpace'}`}.`)} onClose={close}>
+      {losing(open.account)}<Hint>{catalog.provider(open.account.provider).connect.credits ? 'The balance stays.' : open.account.type === 'oauth' ? `The sign-in is deleted from ${where ?? 'GitSpace'}. The subscription itself carries on.` : `The key is deleted from ${where ?? 'GitSpace'}. It still works until you delete it where you made it.`}</Hint>
     </ActionDialog> : null}
     {signIn.now ? <SignInDialog flow={signIn.now} control={signIn} name={signInProvider(signIn.now.company).name.replace(/ subscription$/u, '')} note={signIn.now.accountId === null ? elsewhere(signInProvider(signIn.now.company), 'account') : null}
       title={signIn.now.accountId === null ? title(signInProvider(signIn.now.company), 'oauth') : `Sign in to ${signInProvider(signIn.now.company).name.replace(/ subscription$/u, '')} again`} description={place(true)} /> : null}

@@ -75,11 +75,13 @@ export async function verifyGitHubSignature(secret: string, body: Uint8Array<Arr
   return crypto.subtle.verify('HMAC', key, signature, body);
 }
 
-/** One GitHub REST call; `token` is an App JWT or an installation token, absent for the unauthenticated manifest conversion. */
-export async function githubRequest<T>(path: string, options: { method?: 'GET' | 'POST' | 'DELETE'; token?: string; body?: unknown; schema: z.ZodType<T> }): Promise<T> {
+/** One GitHub REST call; `token` is an App JWT or an installation token, `basic` an App's client id and secret. Without
+ * either it is the unauthenticated manifest conversion. */
+export async function githubRequest<T>(path: string, options: { method?: 'GET' | 'POST' | 'DELETE'; token?: string; basic?: string; body?: unknown; schema: z.ZodType<T> }): Promise<T> {
   const method = options.method ?? 'GET';
   const headers = new Headers({ accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'GitSpace' });
   if (options.token) headers.set('authorization', `Bearer ${options.token}`);
+  if (options.basic) headers.set('authorization', `Basic ${btoa(options.basic)}`);
   if (options.body !== undefined) headers.set('content-type', 'application/json');
   let response: Response;
   try {
@@ -100,6 +102,14 @@ export async function githubRequest<T>(path: string, options: { method?: 'GET' |
   const parsed = options.schema.safeParse(value);
   if (!parsed.success) throw new Error(`GitHub sent an unexpected answer (${method} ${response.status})`);
   return parsed.data;
+}
+
+/** Ends what somebody allowed an App on GitHub, every token of theirs with it; `token`: one of them. One GitHub doesn't
+ * know any more has ended. */
+export async function endGitHubAuthorization(clientId: string, clientSecret: string, token: string): Promise<void> {
+  await githubRequest(`/applications/${clientId}/grant`, { method: 'DELETE', basic: `${clientId}:${clientSecret}`, body: { access_token: token }, schema: z.null() }).catch((error: unknown) => {
+    if (!(error instanceof GitHubApiError && (error.status === 404 || error.status === 422))) throw error;
+  });
 }
 
 const GraphqlAnswerSchema = z.object({ data: z.unknown(), errors: z.array(z.object({ type: z.string().optional(), message: z.string() })).optional() });

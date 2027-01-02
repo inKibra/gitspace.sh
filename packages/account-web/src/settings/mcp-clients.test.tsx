@@ -3,14 +3,14 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { StepUpAction } from '@gitspace/protocol/device-grant';
 import type { McpConnectionView } from '@gitspace/protocol/mcp-access';
 import { sliceCeiling } from '@gitspace/protocol/mcp-slice';
-import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
+import { DEFAULT_PROJECT_ROLES, type AccountRole } from '@gitspace/protocol/teams';
 import type { McpAccessDraft, McpAccessValue } from '../mcp-access.js';
 import type { StepUp } from '../passkeys.js';
 import { McpClientsPage } from './mcp-clients.js';
 import { button, dialog, line, offers, pick, picked, press, refused, switchOf, type, usePageTests } from './page-test-kit.js';
 
-const rpc = vi.hoisted(() => ({ connections: vi.fn(), assistant: vi.fn() }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { mcp: { connections: { list: rpc.connections }, assistant: { get: rpc.assistant } } } }));
+const rpc = vi.hoisted(() => ({ connections: vi.fn(), assistant: vi.fn(), disconnect: vi.fn() }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { mcp: { connections: { list: rpc.connections }, assistant: { get: rpc.assistant } }, people: { disconnectApps: rpc.disconnect } } }));
 
 const stepUps = vi.hoisted(() => ({ passkeyAvailable: true, requested: new Array<StepUpAction>() }));
 vi.mock('../passkeys.js', () => ({
@@ -23,7 +23,11 @@ vi.mock('../passkeys.js', () => ({
     };
   },
 }));
-vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'maya', accountRole: 'member', owner: { principalId: 'sam', name: 'Sam' } }) }));
+const session = vi.hoisted(() => {
+  const state: { role: AccountRole } = { role: 'member' };
+  return state;
+});
+vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'maya', accountRole: session.role, owner: { principalId: 'sam', name: 'Sam' } }) }));
 
 const none: McpAccessValue = { revision: 3, endpoint: 'https://crumb.gitspace.sh/mcp', connections: [] };
 const client = (connectionId: string, label: string, extra: Partial<McpConnectionView> = {}): McpConnectionView => ({ connectionId, label, kind: 'token', clientId: null, active: true, deviceId: `d-${connectionId}`, scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], expiresAt: null, createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', oauth: null, way: null, ...extra });
@@ -36,6 +40,8 @@ beforeEach(() => {
   for (const mock of Object.values(calls)) mock.mockReset();
   stepUps.passkeyAvailable = true;
   stepUps.requested = [];
+  session.role = 'member';
+  rpc.disconnect.mockReset();
   rpc.connections.mockReset().mockResolvedValue({ status: 'ok', value: [plugin('p-linear', 'Linear', 'personal'), plugin('p-calendar', 'Google Calendar', 'team')] });
   rpc.assistant.mockReset().mockResolvedValue({ status: 'ok', value: { kept: [] } });
 });
@@ -200,6 +206,39 @@ it('replaces a token and revokes a client only after asking, and reads the list 
   expect(calls.disable).toHaveBeenLastCalledWith('c-1');
   expect(line()).toContain('Desk is revoked.');
   expect(document.body.textContent).toContain('No app acts as you yet.');
+});
+
+it('disconnects all of a Member’s own, and offers everybody’s only to who manages the team', async () => {
+  await open({ ...none, connections: [client('c-1', 'Desk'), client('c-2', 'Claude')] });
+  expect(button('Disconnect everybody’s…')).toBeUndefined();
+  await press(button('Disconnect all of mine…'));
+  expect(dialog()?.textContent).not.toContain('The bots’ too');
+  const [apps, plugins] = dialog()?.querySelectorAll('input[type="checkbox"]') ?? [];
+  await press(apps);
+  await press(plugins);
+  expect(button('Disconnect all of mine')?.disabled).toBe(true);
+  await press(apps);
+  expect(rpc.disconnect).not.toHaveBeenCalled();
+  rpc.disconnect.mockResolvedValue({ status: 'ok', value: { apps: 2, plugins: 0, off: [], failed: [], kept: [] } });
+  calls.status.mockResolvedValue(none);
+  await press(button('Disconnect all of mine'));
+  expect(rpc.disconnect).toHaveBeenCalledExactlyOnceWith({ everyone: false, apps: true, plugins: false, bots: false });
+  expect(dialog()).toBeNull();
+  expect(line()).toBe('Disconnected 2 apps.');
+  expect(document.body.textContent).toContain('No app acts as you yet.');
+  expect(button('Disconnect all of mine…')).toBeUndefined();
+});
+
+it('disconnects everybody’s apps and plugins, the bots’ too, and names what is left until it is closed', async () => {
+  session.role = 'admin';
+  rpc.disconnect.mockResolvedValue({ status: 'ok', value: { apps: 1, plugins: 3, off: ['Error tracker'], failed: ['Gmail', 'Figma'], kept: ['Maya Park'] } });
+  await open(none);
+  await press(button('Disconnect everybody’s…'));
+  await press(button('Disconnect everybody’s'));
+  expect(rpc.disconnect).toHaveBeenCalledExactlyOnceWith({ everyone: true, apps: true, plugins: true, bots: true });
+  for (const said of ['Disconnected 1 app and 3 plugins.', 'Error tracker uses a key and is turned off.', 'Composio didn’t answer for Gmail and Figma.', 'What Maya Park connected stays.']) expect(dialog()?.textContent).toContain(said);
+  await press(button('Close'));
+  expect(dialog()).toBeNull();
 });
 
 it('shows a browser that can’t give access what there is, with connecting and editing off; one that can’t manage clients asks for nothing', async () => {

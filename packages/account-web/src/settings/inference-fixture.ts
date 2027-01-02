@@ -2,7 +2,7 @@
 // server that keeps what it is told the way the real one does (a revision a save, a refusal for an older one).
 import type { ProviderAccount, ProviderLoginEvent, ProviderUsage, ProviderView, ServiceUsageRow } from '@gitspace/protocol';
 import type { ModelProvider, PersonModel, ProfileForm, TeamInference, TeamProfile } from '@gitspace/protocol/inference-profiles';
-import { rpcErrors } from '@gitspace/protocol/rpc-contract';
+import { rpcErrors, type TeamKey } from '@gitspace/protocol/rpc-contract';
 import type { InferenceController } from '../InferenceContext.js';
 
 const claude = [{ id: 'claude-opus-5-5', name: 'Claude Opus 5.5', contextWindow: 200_000, images: true }, { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', contextWindow: 1_000_000, images: true }, { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', contextWindow: 200_000, images: true }];
@@ -55,9 +55,10 @@ interface FakeAutomation { id: string; projectId: string; name: string; enabled:
 export const automation = (id: string, projectId: string, name: string, role?: string): FakeAutomation => ({ id, projectId, name, enabled: true, proposal: null, action: { kind: 'startWorkspace', ...(role === undefined ? {} : { role }) } });
 
 /** The calls the pages make, over one team kept in memory. `accounts`: by profile id, or `personal`, then by company.
- * `events`: what a sign-in answers. `refuseKey`: why a key is refused. */
-export function inferenceServer(start: { team?: TeamInference; accounts?: Record<string, Record<string, readonly ProviderAccount[]>>; choices?: PersonModel[]; automations?: FakeAutomation[]; usage?: ProviderUsage; spent?: ServiceUsageRow[] } = {}) {
-  const world = { team: start.team ?? team(), accounts: start.accounts ?? {}, choices: start.choices ?? [], automations: start.automations ?? [], events: [] as readonly ProviderLoginEvent[], refuseKey: null as string | null, calls: [] as { path: string; input: unknown }[] };
+ * `keys`: what the team stored, whose change also changes the accounts of the profiles that keep it. `events`: what a
+ * sign-in answers. `refuseKey`: why a key is refused. */
+export function inferenceServer(start: { team?: TeamInference; accounts?: Record<string, Record<string, readonly ProviderAccount[]>>; keys?: TeamKey[]; choices?: PersonModel[]; automations?: FakeAutomation[]; usage?: ProviderUsage; spent?: ServiceUsageRow[] } = {}) {
+  const world = { team: start.team ?? team(), accounts: start.accounts ?? {}, keys: start.keys ?? [], choices: start.choices ?? [], automations: start.automations ?? [], events: [] as readonly ProviderLoginEvent[], refuseKey: null as string | null, calls: [] as { path: string; input: unknown }[] };
   const noted = (path: string, input: unknown) => { world.calls.push({ path, input }); };
   const change = (next: Partial<TeamInference>) => { world.team = { ...world.team, ...next, revision: world.team.revision + 1 }; return ok(world.team); };
   const conflict = (resource: 'inference-profile' | 'inference-assignment', expected: number, actual: number) => ({ status: 'error' as const, error: rpcErrors.settingsConflict({ resource, expected, actual }) });
@@ -80,6 +81,22 @@ export function inferenceServer(start: { team?: TeamInference; accounts?: Record
       cancel: async (input: { flowId: string }) => { noted(`${path}.login.cancel`, input); return ok({}); },
     },
   });
+  const keyCalls = {
+    list: async () => ok({ keys: world.keys }),
+    replace: async (input: { id: string; key: string }) => {
+      noted('providers.keys.replace', input);
+      if (world.refuseKey) return refused(world.refuseKey);
+      world.keys = world.keys.map((entry) => entry.id === input.id ? { ...entry, id: `${entry.id}-new`, ending: input.key.slice(-4), places: entry.places.filter(({ profileName }) => profileName !== null).map((place) => ({ ...place, changedAt: '2026-12-02T00:00:00.000Z' })) } : entry);
+      return ok({ keys: world.keys });
+    },
+    remove: async (input: { id: string }) => {
+      noted('providers.keys.remove', input);
+      const gone = world.keys.find(({ id }) => id === input.id);
+      for (const { profileId } of gone?.places ?? []) put(profileId, gone?.providerId ?? '', (own) => own.filter(({ type }) => type !== gone?.type));
+      world.keys = world.keys.filter(({ id }) => id !== input.id);
+      return ok({ keys: world.keys });
+    },
+  };
   const client = {
     inference: {
       team: async () => ok(world.team),
@@ -103,7 +120,7 @@ export function inferenceServer(start: { team?: TeamInference; accounts?: Record
       role: { change: async (input: { profileId: string; role: string; to: string | null }) => { noted('inference.role.change', input); const used = world.automations.filter(({ action }) => action.kind === 'startWorkspace' && action.role === input.role); const now = world.team.profiles.find(({ id }) => id === input.profileId); const roles = now?.settings.modelRoles; const entries = roles !== null && typeof roles === 'object' && !Array.isArray(roles) ? Object.entries(roles) : []; edit(input.profileId, { settings: { ...now?.settings, modelRoles: Object.fromEntries(entries.flatMap(([id, value]) => id !== input.role ? [[id, value]] : input.to === null ? [] : [[input.to, value]])) } }); return ok({ team: world.team, automations: used.length, missed: ['storefront'] }); } },
       assistant: { set: async (input: { profileId: string | null; model: string | null }) => { noted('inference.assistant.set', input); return change({ assistant: { ...input, then: [] } }); } },
     },
-    providers: { ...accountCalls((input) => input.profileId ?? '', 'providers'), models: async () => ok({ models: [], imageModels: [], decisionModels: [] }), serviceUsage: async () => ok({ rows: start.spent ?? [], payers: [] }), credits: { enable: async () => refused('GitSpace credits are not offered here') } },
+    providers: { ...accountCalls((input) => input.profileId ?? '', 'providers'), keys: keyCalls, models: async () => ok({ models: [], imageModels: [], decisionModels: [] }), serviceUsage: async () => ok({ rows: start.spent ?? [], payers: [] }), credits: { enable: async () => refused('GitSpace credits are not offered here') } },
     personal: {
       providers: accountCalls(() => 'personal', 'personal.providers'),
       models: {

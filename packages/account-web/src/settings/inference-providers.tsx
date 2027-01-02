@@ -167,7 +167,7 @@ export function Providers({ desk, open, connections, automations, ready, onFlow,
       : `Only ${plural(next.length, 'model')} of ${provider.name} ${next.length === 1 ? 'is' : 'are'} allowed in ${stored.name}.`;
     if (next !== 'all' && asked.kind !== 'add') {
       setKept((now) => now.includes(provider.id) ? now : [...now, provider.id]);
-      const lost = losing(desk, open, change, (await ready()).automations), gone = next.length === 0 && read.accounts.some((account) => account.provider === provider.id) ? provider.name : null;
+      const lost = losing(desk, open, change, (await ready()).automations), gone = next.length === 0 && read.accounts.some((account) => account.provider === provider.id) ? provider.id : null;
       if (lost.length || gone) { onFlow({ kind: 'untick', profileId: stored.id, what: model ?? `the other models of ${provider.name}`, text, change, lost, gone }); return; }
     }
     void desk.save(stored.id, text, change);

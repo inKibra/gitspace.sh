@@ -125,7 +125,7 @@ import {
 import { refreshCredential, ProviderRefreshError, type StoredOAuthCredential } from './providers.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import { completeMcpSignIn, MCP_OAUTH_CALLBACK_PATH, mcpSignInPage } from './mcp-oauth.js';
-import { GitHubApiError, githubRequest, importGitHubAppPrivateKey, signGitHubAppJwt, verifyGitHubSignature } from './github-api.js';
+import { endGitHubAuthorization, GitHubApiError, githubRequest, importGitHubAppPrivateKey, signGitHubAppJwt, verifyGitHubSignature } from './github-api.js';
 import { GitHubLoginSchema, type GitHubPersonTokenKind, type GitHubPersonTokenView } from '@gitspace/protocol/github';
 import { githubRoute } from './github-app.js';
 import { joinRoute } from './join-route.js';
@@ -180,7 +180,7 @@ import { accountChangeNeedsStepUp, allowedDomainRefusal, allowedEntryLabel, cred
 import { API_CLIENT_CUTOVER_MS, API_CLIENTS_ENDED, BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, apiClientCutoverStage, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, SponsorUseSchema, type BotBlockReason } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
 import { CUT_OFF_KINDS, cutOffDigest, LEFT_STEPS, SIGN_IN_LINK_TTL_MS, SIGN_IN_LINK_WAIT_MS, type CutOff, type JoinAnswer, type JoinAsk, type JoinRequest, type JoinState, type KeptOut, type LeftStep } from '@gitspace/protocol/people-contract';
-import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, SignInLinkWait, TeamInvite } from '@gitspace/protocol/rpc-contract';
+import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, SignInLinkWait, TeamInvite, TeamKey } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
 import { machineProviderFor } from './machine-providers.js';
 import { releaseMachineAttachments } from './runtime-machine-loss.js';
@@ -303,6 +303,16 @@ function credentialAccount(credential: StoredVaultCredential): z.infer<typeof Si
   return credential.type === 'api_key'
     ? { type: 'api_key', identity: null, email: null }
     : { type: 'oauth', identity: credentialIdentity(credential), email: credential.email ?? tokenEmail(credential.access) ?? null };
+}
+const KeyFileSchema = z.object({ token: z.string().optional(), client_email: z.string().optional() });
+/** What tells a stored key apart and gives nothing of it away: its last four characters, or who a service account is. */
+function shownOfKey(key: string): { ending: string | null; account: string | null } {
+  let parts: z.infer<typeof KeyFileSchema> = { token: key };
+  // Workers AI's token comes with its account, and a service account's key is a file.
+  if (key.startsWith('{')) {
+    try { parts = KeyFileSchema.parse(JSON.parse(key)); } catch { parts = {}; }
+  }
+  return { ending: parts.token !== undefined && parts.token.length >= 16 ? parts.token.slice(-4) : null, account: parts.client_email ?? null };
 }
 
 function credentialIdentity(credential: StoredVaultCredential): string | null {
@@ -2229,6 +2239,38 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       console.error(JSON.stringify({ event: 'cut_off_sessions_failed', principalId, message: error instanceof Error ? error.message : String(error) }));
     });
     return { status: 'ok', value: { passkeysLeft: this.passkeys.activeFor(config.user_id, principalId).length } };
+  }
+
+  /** Disconnects apps over MCP, as `actor`: their own, or with `everyone` those of all the people on the team, and with
+   * `bots` every sign-in of its bots. Each is revoked, audited and noticed as one is (`revokePrincipalCredential`). The
+   * apps of somebody whose things `actor` may not revoke stay, and `kept` has whose. */
+  async disconnectApps(input: { actor: TeamActor; everyone: boolean; bots: boolean }): Promise<{ apps: number; kept: string[] }> {
+    const { actor, everyone, bots } = input, { sql } = this.ctx.storage, paired = this.pairedMachines();
+    const by = { actor: actor.principalId, confirmedWith: actor.confirmedWith ?? null, via: actor.via ?? null, viaDevice: actor.viaDevice ?? null };
+    const ended = this.ctx.storage.transactionSync(() => {
+      const kept = new Set<string>(), devices: string[] = [];
+      const apps = sql.exec<{ id: string; label: string; device_id: string; principal_id: string; kind: string; principal_kind: string | null }>(`
+        SELECT c.id, c.label, c.device_id, c.principal_id, c.kind, p.kind AS principal_kind FROM mcp_connections c LEFT JOIN principals p ON p.principal_id = c.principal_id`).toArray();
+      for (const app of apps) {
+        const bot = app.principal_kind === 'bot', own = app.principal_id === actor.principalId;
+        if (!own && (!everyone || (bot && !bots))) continue;
+        // Somebody who is on the team no longer has nothing to keep.
+        if (!bot && this.activeRole(app.principal_id) !== null && this.credentialRevokeRefusal(actor.principalId, app.principal_id) !== null) { kept.add(app.principal_id); continue; }
+        this.recordDeviceRevocation(app.device_id);
+        sql.exec('DELETE FROM mcp_connections WHERE id = ?', app.id);
+        sql.exec('DELETE FROM mcp_oauth_tokens WHERE connection_id = ?', app.id);
+        if (bot) this.audit({ ...by, action: 'bot.signin.revoke', subject: app.principal_id, detail: { connectionId: app.id, deviceId: app.device_id, label: app.label, kind: app.kind } });
+        else this.recordCredentialRevocation({ ...by, principalId: app.principal_id, kind: 'mcp-client', id: app.id, label: app.label });
+        devices.push(app.device_id);
+      }
+      if (devices.length > 0) this.advanceMcpAccessRevision();
+      return { devices, kept: [...kept] };
+    });
+    // They are refused from here on; what the relay still has open for them ends next.
+    await this.endRevokedDevices(ended.devices, paired, actor.principalId).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'disconnect_apps_sessions_failed', message: error instanceof Error ? error.message : String(error) }));
+    });
+    return { apps: ended.devices.length, kept: ended.kept };
   }
 
   /** Audits a revocation of what `principalId` connected and leaves them a notice. A plugin sign-in, revoked in the
@@ -4324,6 +4366,28 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     await this.storeGitHubApp({ ...current, privateKey }, revision);
   }
 
+  /** Forgets the App's keys and the sign-ins people made through it (`people`), which GitHub is asked to end first. A
+   * sign-in GitHub doesn't end is forgotten all the same: the App's deletion ends it. */
+  async removeGitHubApp(clientId: string): Promise<{ people: number }> {
+    const rows = this.ctx.storage.sql.exec<GitHubPersonTokenRow>("SELECT * FROM github_person_tokens WHERE kind = 'app-user'").toArray();
+    // With its keys already gone, nothing here can ask GitHub.
+    const app = rows.length === 0 ? null : await this.openGitHubApp().catch(() => null), config = this.config();
+    if (app !== null && config) {
+      const vaultKey = credentialProtocolBase64.decode(config.vault_key);
+      const ended = await Promise.allSettled(rows.map(async (row) => {
+        const { token } = githubPersonSecretSchema.parse(JSON.parse(await openVaultText(row.sealed_json, vaultKey, githubPersonContext(row.principal_id, row.kind, row.revision))));
+        await endGitHubAuthorization(clientId, app.clientSecret, token);
+      }));
+      const failed = ended.filter(({ status }) => status === 'rejected').length;
+      if (failed > 0) console.warn(JSON.stringify({ event: 'github_sign_ins_not_ended', failed }));
+    }
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM github_person_tokens WHERE kind = 'app-user'");
+      this.ctx.storage.sql.exec('DELETE FROM github_app_secrets');
+    });
+    return { people: rows.length };
+  }
+
   private githubAppRow(): GitHubAppSecretRow | undefined {
     return this.ctx.storage.sql.exec<GitHubAppSecretRow>(
       'SELECT app_id, sealed_private_key, sealed_webhook_secret, sealed_client_secret, revision FROM github_app_secrets WHERE id = 1',
@@ -5345,11 +5409,71 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('DELETE FROM cloud_account_health WHERE profile_id = ? AND credential_id = ?', profileId, String(rowId));
       this.ensureCredentialModels();
       this.ctx.storage.sql.exec('DELETE FROM credential_models WHERE profile_id = ? AND credential_id = ?', profileId, String(rowId));
-      this.ctx.storage.sql.exec('DELETE FROM inference_credentials WHERE profile_id = ? AND rowid = ?', profileId, rowId);
-      // Account ids are rowids: never hand a removed account's id to a later upload.
-      this.ctx.storage.sql.exec('INSERT INTO retired_credential_rowid(id, row_id) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET row_id = MAX(row_id, excluded.row_id)', rowId);
-      this.credentialsChanged(profileId);
+      this.deleteCredentialRow(profileId, rowId);
     });
+  }
+  private deleteCredentialRow(profileId: string, rowId: number): void {
+    this.ctx.storage.sql.exec('DELETE FROM inference_credentials WHERE profile_id = ? AND rowid = ?', profileId, rowId);
+    // Account ids are rowids: never hand a removed account's id to a later upload.
+    this.ctx.storage.sql.exec('INSERT INTO retired_credential_rowid(id, row_id) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET row_id = MAX(row_id, excluded.row_id)', rowId);
+    this.credentialsChanged(profileId);
+  }
+
+  /** Every stored copy of the team's keys and sign-ins at model providers, each with what it is a copy of (`id`) and what
+   * tells that apart. A profile that was deleted keeps its copies, turned off: they are among these, without a name. */
+  private async teamKeyCopies() {
+    await this.ensureInference();
+    const config = this.config();
+    if (!config) throw new Error('Vault is not configured');
+    const vaultKey = credentialProtocolBase64.decode(config.vault_key), names = new Map(this.profiles.team().profiles.map(({ id, name }) => [id, name]));
+    const mac = await crypto.subtle.importKey('raw', ownedBuffer(vaultKey), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const rows = this.ctx.storage.sql.exec<ProfileCredentialRow & { profile_id: string }>(
+      'SELECT rowid AS row_id, id, provider, sealed_json, revision, expires_at, state, updated_at, profile_id FROM inference_credentials WHERE provider != ? ORDER BY rowid', GITSPACE_PROVIDER,
+    ).toArray().filter(({ profile_id }) => personalCredentialsOwner(profile_id) === null);
+    return Promise.all(rows.map(async (row) => {
+      const credential = await openVaultCredential(row, vaultKey), { type, identity, email } = credentialAccount(credential);
+      const shown = credential.type === 'api_key' ? shownOfKey(credential.key) : { ending: null, account: email ?? identity };
+      const what = `${row.provider}\n${type}\n${credential.type === 'api_key' ? credential.key : identity ?? row.id}`;
+      const id = credentialProtocolBase64.encode(new Uint8Array(await crypto.subtle.sign('HMAC', mac, new TextEncoder().encode(what))));
+      return { row, type, ...shown, id, profileName: names.get(row.profile_id) ?? null };
+    }));
+  }
+  async teamKeys(): Promise<TeamKey[]> {
+    const keys = new Map<string, TeamKey>();
+    for (const { id, type, ending, account, profileName, row } of await this.teamKeyCopies()) {
+      const place = { profileId: row.profile_id, profileName, on: row.state === 'active', changedAt: row.updated_at };
+      const { places } = keys.get(id) ?? { places: [] };
+      keys.set(id, { id, providerId: row.provider, type, ending, account, places: [...places, place] });
+    }
+    return [...keys.values()];
+  }
+  /** Writes `key` over every copy of a key, which stays on or off as it was. A deleted profile's copy is deleted: nothing
+   * would use the new one. */
+  async replaceTeamKey(id: string, key: string): Promise<TeamKey[]> {
+    const value = key.trim(), copies = (await this.teamKeyCopies()).filter((copy) => copy.id === id);
+    if (copies.length === 0) throw new Error('That key is no longer stored; reload');
+    if (copies.some(({ type }) => type !== 'api_key')) throw new Error('That is a sign-in, not a key: sign in again instead');
+    for (const { row, profileName } of copies) {
+      if (profileName === null) { this.ctx.storage.transactionSync(() => { this.deleteCredentialRow(row.profile_id, row.row_id); }); continue; }
+      await this.storeCredential(row.id, storedVaultCredentialSchema.parse({ ...credentialUploadSchema.parse({ provider: row.provider, credential: { type: 'api_key', key: value } }).credential, provider: row.provider }), row.profile_id);
+      if (row.state !== 'active') this.disableCredentialRow(row.profile_id, row.row_id);
+    }
+    return this.teamKeys();
+  }
+  /** Deletes every copy of a key or sign-in for good. */
+  async removeTeamKey(id: string): Promise<TeamKey[]> {
+    const copies = (await this.teamKeyCopies()).filter((copy) => copy.id === id);
+    if (copies.length === 0) throw new Error('That key is no longer stored; reload');
+    this.ensureCloudAccountHealth();
+    this.ensureCredentialModels();
+    this.ctx.storage.transactionSync(() => {
+      for (const { row } of copies) {
+        this.ctx.storage.sql.exec('DELETE FROM cloud_account_health WHERE profile_id = ? AND credential_id = ?', row.profile_id, String(row.row_id));
+        this.ctx.storage.sql.exec('DELETE FROM credential_models WHERE profile_id = ? AND credential_id = ?', row.profile_id, String(row.row_id));
+        this.deleteCredentialRow(row.profile_id, row.row_id);
+      }
+    });
+    return this.teamKeys();
   }
 
   /** Stores a credential as an account of its provider: over the active account it matches (`refreshed`), else as a new

@@ -1,7 +1,7 @@
-// Team › Inference. The list of the team's inference profiles, which project uses which, and what the GitSpace assistant
-// answers with. A profile opens as a page of its own (`?item=`): the projects that use it, its providers with their models
-// and accounts, its roles and its other models. A project's own settings pick its profile with the same menu
-// (`ProjectProfile`).
+// Team › Inference. The list of the team's inference profiles, which project uses which, what the GitSpace assistant
+// answers with, and every key and sign-in the team stored. A profile opens as a page of its own (`?item=`): the projects
+// that use it, its providers with their models and accounts, its roles and its other models. A project's own settings pick
+// its profile with the same menu (`ProjectProfile`).
 import { Badge, Button, DropdownContent, DropdownMenu, DropdownTrigger, MenuItem, Switch } from '@gitspace/ui';
 import { ChevronDown, Plus } from '@untitledui/icons';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -13,6 +13,7 @@ import { PartIndex, SettingsCanvas, partId, useAddressParam, useChangeLine, useS
 import { useAutomations } from './inference-accounts.js';
 import { useDesk, type Desk, type OpenProfile } from './inference-desk.js';
 import { InferenceDialogs, moveProject, profileChoices } from './inference-flows.js';
+import { TeamKeys } from './inference-keys.js';
 import { Choose, ModelSelect, ModelText, Warned } from './inference-kit.js';
 import { allowedModels, allows, connectionFault, defaultProfile, listedProviders, mainModel, places, plural, profileFault, profileOfProject, providerOf, roleIds, runsOn } from '@gitspace/protocol/inference-model';
 import type { TeamProfile } from '@gitspace/protocol/inference-profiles';
@@ -183,7 +184,7 @@ export function InferencePage({ heading, projects }: Pick<SettingsPageProps, 'pr
   const { item, open, close } = useOpenItem();
   const { line, said, failed } = useChangeLine((error) => refusalOf(error, 'Undo the change'));
   const desk = useDesk({ projects, said, failed });
-  const inference = useInference();
+  const inference = useInference(), viewer = useViewer();
   const [flow, setFlow] = useState<InferenceFlow | null>(null);
   // Setting up the default profile begins with its first provider, once its page stands.
   const [adding, setAdding] = useState(false);
@@ -267,6 +268,7 @@ export function InferencePage({ heading, projects }: Pick<SettingsPageProps, 'pr
     {item !== null ? <div className="mb-3"><Note>That profile isn’t there any more. These are the team’s.</Note></div> : null}
     {reading}
     <ProfilesList desk={desk} project={project} onOpen={show} onFlow={setFlow} />
+    {viewer !== null && whyAccount(viewer.accountRole, 'account.inference') === null ? <TeamKeys desk={desk} busy={flow !== null} /> : null}
     {dialogs}
   </SettingsCanvas>;
 }

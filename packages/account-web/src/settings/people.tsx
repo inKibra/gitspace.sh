@@ -24,7 +24,7 @@ import { JoinTab } from './people-join.js';
 import { LeftPanel } from './people-left.js';
 import { BotPanel, InvitePanel, PersonPanel, lastSeen } from './people-panel.js';
 import { RolesTab } from './people-roles.js';
-import { askLead, askTeam, callOf, managesMembers, memberIn, personOf, projectName, roleView, usePeopleData, usePeopleScene, type PeopleScene } from './people-scene.js';
+import { askLead, askTeam, callOf, isManager, managesMembers, memberIn, personOf, projectName, roleView, usePeopleData, usePeopleScene, type PeopleScene } from './people-scene.js';
 import { LEAD, inviteEnds, joined } from './people-words.js';
 import { JoinProjectDialog, personName, type InviteProject } from './team-flows.js';
 import { FlowError, Note, Row, Rows, refusalOf } from './team-kit.js';
@@ -213,10 +213,14 @@ function PeoplePage({ viewer, team, heading, projects, devices, machines }: Page
   const actions = tab === 'roles' ? team ? <Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => setFlow({ kind: 'role', role: null })}>New role…</Button> : null
     : team ? <><Button variant="secondary" onClick={() => setFlow({ kind: 'create-bot', name: '' })}>Create a bot…</Button><Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => setFlow({ kind: 'invite', email: '' })}>Invite someone…</Button></>
     : led.length ? <Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => setFlow({ kind: 'add-member', projectId: led.some(({ id }) => id === project) ? project : null })}>Add someone to a project…</Button> : null;
+  // Not among `actions`, which an empty list offers too.
+  const headed = team && tab === 'people' && isManager(viewer.accountRole) ? <div className="flex max-w-[calc(100vw-2rem)] flex-wrap gap-2">
+    <Button variant="ghost" className="text-destructive max-md:order-last" onClick={() => setFlow({ kind: 'disconnect-apps' })}>Disconnect everybody’s…</Button>{actions}
+  </div> : actions;
   const asked = project ?? projects[0]?.id;
   const ledHere = project === null ? led.length > 0 : led.some(({ id }) => id === project);
   const panelProps = { scene, line, onFlow: setFlow, onClose: close };
-  return <SettingsCanvas {...heading} kicker={team ? <>{heading.kicker}<TeamName viewer={viewer} line={{ said, failed }} /></> : heading.kicker} picker={tab === 'people' ? picker : undefined} line={line} actions={actions} panel={at && tab === 'people' ? <Panel key={at.id} subject={at.subject} team={team} {...panelProps} /> : null}>
+  return <SettingsCanvas {...heading} kicker={team ? <>{heading.kicker}<TeamName viewer={viewer} line={{ said, failed }} /></> : heading.kicker} picker={tab === 'people' ? picker : undefined} line={line} actions={headed} panel={at && tab === 'people' ? <Panel key={at.id} subject={at.subject} team={team} {...panelProps} /> : null}>
     {tab !== 'roles' ? <NewsBand scene={{ ...scene, openItem: (id) => { if (tab !== 'people') showTab('people'); scene.openItem(id); } }} openId={openId} /> : null}
     {read.problems.map((problem) => <FlowError key={problem}>{problem}</FlowError>)}
     {tab === 'people' ? <>

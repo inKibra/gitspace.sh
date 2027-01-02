@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { TeamKey } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { InferenceProvider } from '../InferenceContext.js';
 import { matchesModelQuery } from '../ModelCombobox.js';
@@ -358,7 +359,7 @@ it('removes a provider with its models and connections in this profile alone, in
   await open('/settings?page=inference&item=main', threeProviders());
   const shop = patterns('shop');
   await press('Remove Amazon Bedrock…');
-  expect(dialog()?.textContent).toContain('Its connection is deleted here. Other profiles keep theirs.');
+  expect(dialog()?.textContent).toContain('Its key is deleted from Default. Other profiles keep theirs.');
   expect(server.world.calls.filter(({ path }) => path !== 'providers.usage')).toEqual([]);
   await press('Remove', dialog());
   expect(dialog()).toBeUndefined();
@@ -444,4 +445,45 @@ it('opens the part of the profile a row of Needs you names, and connecting or re
   await open('/settings?page=my-inference&do=account:own-key', { accounts: { personal: { openai: [account('own-key', 'api_key', 'API key', { outReason: 'HTTP 401' })] } } }, 'yours');
   expect(dialog()?.textContent).toContain('Replace the OpenAI API key');
   expect(server.world.calls.filter(({ path }) => path.endsWith('.set'))).toEqual([]);
+});
+
+const STORED = '2026-11-30T12:00:00.000Z';
+const KEYS: TeamKey[] = [
+  { id: 'k-openai', providerId: 'openai', type: 'api_key', ending: '4f2a', account: null, places: [{ profileId: 'shop', profileName: 'Ovens and shop', on: true, changedAt: STORED }, { profileId: 'main', profileName: 'Default', on: false, changedAt: STORED }, { profileId: 'old', profileName: null, on: false, changedAt: STORED }] },
+  { id: 'k-claude', providerId: 'anthropic', type: 'oauth', ending: null, account: 'studio@crumbco.example', places: [{ profileId: 'main', profileName: 'Default', on: true, changedAt: STORED }] },
+];
+const keyRows = () => [...container.querySelectorAll<HTMLElement>('[data-key]')].map((row) => row.textContent);
+
+it('lists each key and sign-in of the team once, and replaces or deletes one in every profile', async () => {
+  await open('/settings?page=inference', { keys: KEYS });
+  expect(keyRows()).toEqual([expect.stringMatching(/^Key · ends in 4f2a · changed .*2026In Ovens and shopTurned off, but still stored, in Default and a deleted profile$/u), expect.stringContaining('Sign-in · studio@crumbco.example')]);
+  // A sign-in has no key to write over.
+  expect(named('Delete the Claude subscription sign-in of studio@crumbco.example everywhere…')).toBeDefined();
+  expect(named('Replace the Claude subscription sign-in of studio@crumbco.example everywhere…')).toBeUndefined();
+  await press('Replace the OpenAI API key that ends in 4f2a everywhere…');
+  expect(dialog()?.textContent).toContain('The new key is written over the old one in 2 profiles.');
+  await type('OpenAI API key', 'made-up-key-77b1');
+  await press('Replace everywhere', dialog());
+  expect(calls('providers.keys.replace')).toEqual([{ id: 'k-openai', key: 'made-up-key-77b1' }]);
+  expect(dialog()).toBeUndefined();
+  expect(keyRows()[0]).toContain('ends in 77b1');
+  expect(text()).not.toContain('a deleted profile');
+  await press('Delete the OpenAI API key that ends in 77b1 everywhere…');
+  expect(dialog()?.textContent).toContain('It is deleted from GitSpace, in Ovens and shop and Default, and can’t be brought back.');
+  expect(calls('providers.keys.remove')).toEqual([]);
+  await press('Delete everywhere', dialog());
+  expect(line()).toContain('Deleted the OpenAI API key that ends in 77b1.');
+  expect(keyRows()).toEqual([expect.stringContaining('studio@crumbco.example')]);
+  // The profile that ran on it says so too.
+  expect(container.querySelector('[data-item="shop"]')?.textContent).toContain('0 of 3 providers');
+});
+
+it('keeps a refused key in its dialog, and the list as it was', async () => {
+  await open('/settings?page=inference', { keys: KEYS });
+  server.world.refuseKey = 'OpenAI refused this key.';
+  await press('Replace the OpenAI API key that ends in 4f2a everywhere…');
+  await type('OpenAI API key', 'made-up-key');
+  await press('Replace everywhere', dialog());
+  expect(dialog()?.querySelector('[data-flow-error]')?.textContent).toBe('OpenAI refused this key.');
+  expect(keyRows()[0]).toContain('ends in 4f2a');
 });
