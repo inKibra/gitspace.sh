@@ -175,7 +175,7 @@ import { hasWork, noWork, wasAsked } from './team-machine-access.js';
 import { machineSecretRefusal } from './machine-secret-use.js';
 import { assertExecutionHashes } from './lifecycle-approvals.js';
 import { hostnameServesWorkspace } from './service-access.js';
-import { pretendVariables } from './pretend-google.js';
+import { pretendVariables } from './pretend-sign-ins.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, allowedEntryLabel, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, seesMachine, TEAM_INVITE_TTL_MS, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
 import { API_CLIENT_CUTOVER_MS, API_CLIENTS_ENDED, BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, apiClientCutoverStage, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, SponsorUseSchema, type BotBlockReason } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';

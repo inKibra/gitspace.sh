@@ -340,8 +340,12 @@
       "name": "@gitspace/pretend-sign-in",
       "version": "0.0.0",
       "dependencies": {
+        "@emulators/apple": "0.15.0",
         "@emulators/core": "0.15.0",
         "@emulators/google": "0.15.0",
+        "@emulators/microsoft": "0.15.0",
+        "@emulators/okta": "0.15.0",
+        "@gitspace/protocol": "workspace:*",
         "esbuild": "^0.28.1",
         "jose": "^6.2.2",
       },
@@ -731,9 +735,15 @@
 
     "@emnapi/runtime": ["@emnapi/runtime@1.11.1", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-vgj7R3y3Wgx24IQaGPA/R6YFXLHVMOZ0uVEyIQPaWs+rd1AzfEMXlAC22FYwO1XkKR6NPsq7mUandH8oIRdZFw=="],
 
+    "@emulators/apple": ["@emulators/apple@0.15.0", "", { "dependencies": { "@emulators/core": "0.15.0", "jose": "^6" } }, "sha512-QjPsK2aL5Z++a4YWcC1J1P8kqvY/EyvDAUXzZfkih32lPn/rdJhk1g8E6dVmhC1l+s2mZ/TGtonx8Weog5NzWA=="],
+
     "@emulators/core": ["@emulators/core@0.15.0", "", { "dependencies": { "jose": "^6.2.2" } }, "sha512-mfAbjjwUBdi7KC7+YO5epdJtPP865A8wJjp3sk6Y31wlJjPe6jL2YeQNeT/m3vAGz9NBkjOnkqbQLElSFn/Ccw=="],
 
     "@emulators/google": ["@emulators/google@0.15.0", "", { "dependencies": { "@emulators/core": "0.15.0", "jose": "^6" } }, "sha512-MkRQFq481JBw+ZKr18G8udn+5+rMBXHnF8Q7ngCjdH6Ed0LOU+u/W7XUfI9rJui6doFJnKErCNHeFv3lM6pSHQ=="],
+
+    "@emulators/microsoft": ["@emulators/microsoft@0.15.0", "", { "dependencies": { "@emulators/core": "0.15.0", "jose": "^6" } }, "sha512-5akG8TBY4bd56hgLnnaZIbCNzPzYO+HiRXIZfFmLMrEHSHjnGB0Did6d9tzlymVH1vnZkCddMsDIdLx3ryOAZA=="],
+
+    "@emulators/okta": ["@emulators/okta@0.15.0", "", { "dependencies": { "@emulators/core": "0.15.0", "jose": "^6" } }, "sha512-DDV49ZcL8VoAOUTNEDyOviev0z+JPk2v5FAYebsixU1It3KkblqSdj9sdPu5swRDo4X99zb0UPLKkhlSBl1RXw=="],
 
     "@esbuild/aix-ppc64": ["@esbuild/aix-ppc64@0.28.1", "", { "os": "aix", "cpu": "ppc64" }, "sha512-Svl7tq8k/08+p6CXPpRjQ1fKX+1odH/BQbb48fV6fj3CWHhsoIOoY87w1oHXm0qEpkIK3ZfVgp0hed3XBXzXMQ=="],
 
@@ -3027,9 +3037,15 @@
 
     "@earendil-works/pi-durable/diff": ["diff@8.0.4", "", {}, "sha512-DPi0FmjiSU5EvQV0++GFDOJ9ASQUVFh5kD+OzOnYdi7n3Wpm9hWWGfB/O2blfHcMVTL5WkQXSnRiK9makhrcnw=="],
 
+    "@emulators/apple/jose": ["jose@6.3.1", "", {}, "sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg=="],
+
     "@emulators/core/jose": ["jose@6.3.1", "", {}, "sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg=="],
 
     "@emulators/google/jose": ["jose@6.3.1", "", {}, "sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg=="],
+
+    "@emulators/microsoft/jose": ["jose@6.3.1", "", {}, "sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg=="],
+
+    "@emulators/okta/jose": ["jose@6.3.1", "", {}, "sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg=="],
 
     "@gitspace/account-web/vite": ["vite@7.3.6", "", { "dependencies": { "esbuild": "^0.27.0 || ^0.28.0", "fdir": "^6.5.0", "picomatch": "^4.0.3", "postcss": "^8.5.6", "rollup": "^4.43.0", "tinyglobby": "^0.2.15" }, "optionalDependencies": { "fsevents": "~2.3.3" }, "peerDependencies": { "@types/node": "^20.19.0 || >=22.12.0", "jiti": ">=1.21.0", "less": "^4.0.0", "lightningcss": "^1.21.0", "sass": "^1.70.0", "sass-embedded": "^1.70.0", "stylus": ">=0.54.8", "sugarss": "^5.0.0", "terser": "^5.16.0", "tsx": "^4.8.1", "yaml": "^2.4.2" }, "optionalPeers": ["@types/node", "jiti", "less", "lightningcss", "sass", "sass-embedded", "stylus", "sugarss", "terser", "tsx", "yaml"], "bin": { "vite": "bin/vite.js" } }, "sha512-4XP60spRGjSZFf1qYH+dJIkK2znL3zQfl9KkOV9MkkRR/3Dls0dxaBsQPTloEc5BLXWPL9vsOxopxyKoMmDueg=="],
 

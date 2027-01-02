@@ -20,8 +20,8 @@ export class BrowserServicePolicy {
   private frames = new Map<string, z.infer<typeof Frame>>();
   private requests = new Map<string, ServiceRequest>();
   private navigation: { url: string; frameId: string; observed(): void } | undefined;
-  /** `signIn`: whether a URL is one of GitSpace's own sign-in page for this workspace's app (the pretend Google), the one
-   * page elsewhere that may lead to its services. */
+  /** `signIn`: whether a URL is one of GitSpace's own sign-in pages for this workspace's app (the pretend Google and the
+   * others), the only pages elsewhere that may lead to its services. */
   constructor(private readonly workspaceHostname: (hostname: string) => boolean | Promise<boolean>, private readonly signIn: (url: string) => boolean = () => false) {}
   initialize(raw: unknown) {
     const tree = z.object({ frameTree: FrameTree }).parse(raw).frameTree;

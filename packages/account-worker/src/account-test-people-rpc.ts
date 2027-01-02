@@ -6,7 +6,7 @@ import type { TestPeople } from '@gitspace/protocol/test-people';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { accountObject } from './account-objects.js';
-import { peopleIn } from './pretend-google.js';
+import { peopleIn } from './pretend-sign-ins.js';
 import type { ProjectViewer } from './project-authority.js';
 import type { StoredTestPeople } from './project-test-people.js';
 import { acrossRelease } from './release-worker.js';
@@ -18,11 +18,11 @@ export function testPeopleProcedures(env: Env, userId: string, viewer: ProjectVi
   const index = accountObject(env.USER_PROJECTS, userId);
   const authority = (projectId: string) => accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
 
-  async function view(projectId: string, workspaceId: string | null, { people, google }: StoredTestPeople): Promise<TestPeople> {
+  async function view(projectId: string, workspaceId: string | null, { people, providers }: StoredTestPeople): Promise<TestPeople> {
     if (workspaceId !== null && await acrossRelease(() => index.locateWorkspace(workspaceId, viewer)) !== projectId) throw new Error('That workspace is not one of this project');
     const [access, team, addressed] = await Promise.all([index.projectAccess(viewer, projectId), accountObject(env.CREDENTIALS, userId).teamPeople(), workspaceId === null ? [] : peopleIn(env, projectId, workspaceId, people)]);
     return {
-      people: people.map((person) => ({ ...person, email: addressed.find(({ id }) => id === person.id)?.email ?? null })), google,
+      people: people.map((person) => ({ ...person, email: addressed.find(({ id }) => id === person.id)?.email ?? null })), providers,
       mayChange: projectRefusal(access, 'project.settings') === null, leads: await whoMay(env, userId, team, { projectId, may: { project: 'project.settings' }, except: null }),
     };
   }

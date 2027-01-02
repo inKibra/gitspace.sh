@@ -20,7 +20,7 @@ import { ScriptRunFiles, type ScriptUploadFiles } from './browser-script-files.j
 import { workspaceDrive } from './workspace-drive.js';
 import { BROWSER_WATCH_INTERNAL_PATH, browserViewerActive, CloudWatch } from './browser-watch.js';
 import { PeopleWindows } from './browser-windows.js';
-import { issuerOf } from './pretend-google.js';
+import { pretendRoot } from './pretend-sign-ins.js';
 
 /** A cloud browser nobody has used for this long closes; Browser Run would end it after ten idle minutes anyway. */
 const IDLE_CLOSE_MS = 5 * 60_000;
@@ -170,7 +170,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
       this.cookies = cookies;
       // A dropped connection ends this browser; the next use opens another.
       upstream.subscribe(event => { if (event.method === 'disconnected' && this.browser === opening) this.release('the cloud browser’s connection ended, so the tab is gone; open a new one if you still need it.'); });
-      const windows = new PeopleWindows(upstream, issuerOf(this.env, workspace.workspaceId));
+      const windows = new PeopleWindows(upstream, pretendRoot(this.env, workspace.workspaceId));
       this.windows = windows;
       const shim = await CdpBrowserShim.open(upstream, { navigating: (url, context) => cookies.navigating(url, windows.personIn(context) === undefined ? undefined : context) });
       // Downloads go to the workspace drive; each running cloud script follows those started while it runs, and the
@@ -386,7 +386,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
           if (!this.cookies) throw new Error('Cloud browser closed');
           await this.cookies.admit(hostname, window);
         },
-        signIn: url => url.startsWith(`${issuerOf(this.env, workspace.workspaceId)}/`),
+        signIn: url => url.startsWith(`${pretendRoot(this.env, workspace.workspaceId)}/`),
       },
     });
     return this.runtime.execute(authorization, AbortSignal.timeout(Math.max(1, Date.parse(authorization.body.expiresAt) - Date.now())));

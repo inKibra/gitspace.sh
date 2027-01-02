@@ -141,7 +141,7 @@ test('a group’s test people: a Chrome with the workspace’s group hears whom 
     await authority.changeTestPeople({ kind: 'add', name: 'Maya', role: 'Admin' }, env.ACCOUNT_ID);
     for (const [pattern, app] of [['staging.shop.example', true], ['docs.example', false]] as const) await authority.putSite({ pattern, level: 'read', app, by: env.ACCOUNT_ID, allowed: true });
     // An install that receives no mail gives them addresses that never exist.
-    expect(await ask()).toEqual({ status: 200, value: { people: [{ id: 'maya', name: 'Maya', role: 'Admin', email: `maya@${checkout}.example`, unread: 0 }], hosts: ['staging.shop.example'], google: `${new URL(env.ACCOUNT_URL).origin}/pretend-google/${checkout}` } });
+    expect(await ask()).toEqual({ status: 200, value: { people: [{ id: 'maya', name: 'Maya', role: 'Admin', email: `maya@${checkout}.example`, unread: 0 }], hosts: ['staging.shop.example'], google: `${new URL(env.ACCOUNT_URL).origin}/pretend/${checkout}` } });
     expect(await signed(browser, { op: 'people', groupId: crypto.randomUUID() })).toMatchObject({ status: 404, error: { code: 'WORKSPACE_UNKNOWN' } });
   });
 });

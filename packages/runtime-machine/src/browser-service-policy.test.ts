@@ -4,7 +4,7 @@ import { BrowserServicePolicy } from './browser-service-policy.js';
 const app = 'https://app--tenant-srv.gssh.dev';
 const api = 'https://api--tenant-srv.gssh.dev';
 function fixture(document = `${app}/page`) {
-  const policy = new BrowserServicePolicy(host => [new URL(app).hostname, new URL(api).hostname].includes(host), url => url.startsWith('https://crumb.gitspace.test/pretend-google/oven/'));
+  const policy = new BrowserServicePolicy(host => [new URL(app).hostname, new URL(api).hostname].includes(host), url => url.startsWith('https://crumb.gitspace.test/pretend/oven/'));
   policy.initialize({ frameTree: { frame: { id: 'root', url: document } } });
   const request = (id: string, url: string, options: { type?: string; frameId?: string; documentURL?: string; initiator?: object; redirect?: boolean } = {}) => policy.observe({ method: 'Network.requestWillBeSent', sessionId: 'session', params: { requestId: id, frameId: options.frameId ?? 'root', type: options.type ?? 'Document', documentURL: options.documentURL ?? url, initiator: options.initiator ?? { type: 'other' }, request: { url }, ...(options.redirect ? { redirectResponse: { status: 302 } } : {}) } }, 'session');
   const allows = (id: string, url: string, options: { type?: string; frameId?: string; method?: string; redirectedRequestId?: string; site?: string; headers?: Record<string, string> } = {}) => policy.allows({ requestId: `fetch-${id}-${url}`, networkId: id, frameId: options.frameId ?? 'root', resourceType: options.type ?? 'Document', redirectedRequestId: options.redirectedRequestId, request: { url, method: options.method ?? 'GET', headers: options.headers ?? { Origin: app, Referer: `${app}/page`, ...(options.site ? { 'Sec-Fetch-Site': options.site } : {}) } } });
@@ -29,7 +29,7 @@ test('allowed navigation follows only uninterrupted same-workspace redirects', a
   expect(await f.allows('open', `${app}/secret`, { redirectedRequestId: 'external' })).toBe(false);
 });
 test('the workspace\'s sign-in page leads back to the app, by its redirect and by its link; no other page does through it', async () => {
-  const signIn = 'https://crumb.gitspace.test/pretend-google/oven/o/oauth2/v2/auth', chosen = `${signIn}/callback`, back = `${app}/callback?code=1`;
+  const signIn = 'https://crumb.gitspace.test/pretend/oven/google/o/oauth2/v2/auth', chosen = `${signIn}/callback`, back = `${app}/callback?code=1`;
   const headers = { 'Sec-Fetch-Site': 'cross-site' };
   const f = fixture(`${signIn}?client_id=oven`);
   f.request('chosen', chosen); f.request('chosen', back, { redirect: true });
@@ -44,6 +44,15 @@ test('the workspace\'s sign-in page leads back to the app, by its redirect and b
   const attacker = fixture('https://attacker.example/');
   attacker.request('chosen', chosen); attacker.request('chosen', back, { redirect: true });
   expect(await attacker.allows('chosen', back, { headers })).toBe(false);
+});
+test('an answer posted as a form reaches the app from the page shown at its own address, to which the sign-in page leads', async () => {
+  const signIn = 'https://crumb.gitspace.test/pretend/oven/apple/auth/authorize', posting = `${app}/__gitspace/sign-in/oven/ticket`, back = `${app}/callback`;
+  const f = fixture(`${signIn}?client_id=oven`);
+  f.request('chosen', `${signIn}/callback`); f.request('chosen', posting, { redirect: true });
+  expect(await f.allows('chosen', posting, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).toBe(true);
+  f.policy.observe({ method: 'Page.frameNavigated', sessionId: 'session', params: { frame: { id: 'root', url: posting } } }, 'session');
+  f.request('post', back);
+  expect(await f.allows('post', back, { method: 'POST', headers: { Origin: app, Referer: `${app}/`, 'Sec-Fetch-Site': 'same-origin' } })).toBe(true);
 });
 test('cross-service preflight derives authority from independently tracked initiating request', async () => {
   const f = fixture();

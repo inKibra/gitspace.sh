@@ -35,7 +35,7 @@ export type AccountBrowserTransport = {
 /** How a cloud tab reaches its workspace's hosted services. `urlPattern` narrows interception to hosted names;
  * `admit` gives the browser (its browser context `window`) its own session for one of the workspace's hostnames, after
  * which the request goes to the network like any page's, so responses stream and WebSockets open. `signIn`: whether a URL
- * is the workspace's pretend Google, which leads back to its services. */
+ * is one of the workspace's pretend sign-ins, which lead back to its services. */
 export type AccountBrowserServices = { urlPattern: string; hostname(hostname: string): boolean; workspace: BrowserWorkspaceServiceHostname; admit(hostname: string, window?: string): Promise<void>; signIn?(url: string): boolean };
 /** How long a reload's announcement waits for its document request after Chrome answers `Page.reload`. */
 const RELOAD_ANNOUNCED_MS = 10_000;

@@ -4,14 +4,14 @@ import { installed } from './installed.js';
 const closing: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of closing.splice(0)) await close(); });
 
-const APP = 'app.example', GOOGLE = 'https://account.gitspace.test/pretend-google/workspace';
+const APP = 'app.example', SIGN_INS = 'https://account.gitspace.test/pretend/workspace';
 const cookie = (name: string, value: string, domain = APP, hostOnly = true) => ({ name, value, domain, hostOnly, path: '/', secure: true, httpOnly: true, sameSite: 'lax' });
 
 /** Your Chrome with the workspace's group (Chrome group 7), whose app at app.example you are signed in to in tab 1, and a
  * project with Maya and Theo. */
 async function signedIn() {
   const chrome = await installed({ live: true });
-  Object.assign(chrome.groupPeople, { google: GOOGLE, hosts: [APP], people: [{ id: 'maya', name: 'Maya', role: 'Admin', email: 'order+maya@gssh.dev', unread: 0 }, { id: 'theo', name: 'Theo', role: '', email: 'order+theo@gssh.dev', unread: 2 }] });
+  Object.assign(chrome.groupPeople, { google: SIGN_INS, hosts: [APP], people: [{ id: 'maya', name: 'Maya', role: 'Admin', email: 'order+maya@gssh.dev', unread: 0 }, { id: 'theo', name: 'Theo', role: '', email: 'order+theo@gssh.dev', unread: 2 }] });
   await chrome.relay(undefined, { addTab: true, comments: true, testPeople: true });
   chrome.cookies.push(cookie('session', 'yours'), cookie('sso', 'yours', '.example', false), cookie('__Host-gitspace-service', 'gitspace'), cookie('session', 'bank', 'bank.example'));
   const storage = (tabId = 1) => chrome.page(tabId).window.localStorage;
@@ -30,7 +30,7 @@ describe('using a workspace’s app as a test person', () => {
   it('each keeps their own login; GitSpace’s own and every other site’s stay', async () => {
     const { chrome, storage, become, logins } = await signedIn();
     expect(await become('maya')).toMatchObject({ groups: [{ as: { who: 'maya' } }] });
-    // Signed out as Maya, and known to the pretend Google.
+    // Signed out as Maya, and known to the pretend sign-ins.
     expect(logins()).toEqual([...ALONE, 'gitspace-pretend-person=maya at account.gitspace.test'].sort());
     expect([storage().getItem('token'), chrome.reloads]).toEqual([null, [1]]);
 

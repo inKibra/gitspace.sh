@@ -3047,7 +3047,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     return this.applyEnvironmentShared({ values: { [name]: value }, approvals: [], revoked: [] }).values;
   }
 
-  /** The project's test people and its pretend sign-in (`project-test-people.ts`). */
+  /** The project's test people and its pretend sign-ins (`project-test-people.ts`). */
   testPeople(): StoredTestPeople { return this.testPeopleList.get(); }
   changeTestPeople(change: TestPeopleChange, by: string): StoredTestPeople {
     this.requireProject();

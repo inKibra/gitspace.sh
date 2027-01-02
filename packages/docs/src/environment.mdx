@@ -93,24 +93,33 @@ Sites that a repository's `.gitspace/bundle.json` or an imported Environment nam
 
 Test people are made-up users of the app you build, such as Maya, an admin, and Theo, a customer. They sign in to your app in a workspace, so that you and your agents can try it as different people. They exist only in workspaces and never get into GitSpace. A Lead, Owner or Admin adds them under **Project settings › Sites & test people**, each with a name and a role.
 
-**Signing in.** Once there is a test person, your app gets a pretend Google in every workspace, and nothing has to be registered at Google. When the app starts next, it finds these variables, and a project's own [command environment](#command-environment) goes over them:
+**Signing in.** Once there is a test person, your app asks a pretend Google in every workspace, and nothing has to be registered at Google. Microsoft, Okta, Apple, GitHub and Slack are there too: switch on the ones your app uses, under **Sign-ins**. They are off at first, since your app may have real variables of the same names. When the app starts next, it finds these, and a project's own [command environment](#command-environment) goes over them:
 
-| Variable | What it is |
-| --- | --- |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The app's client at the pretend Google of this workspace |
-| `GOOGLE_ISSUER` | The pretend Google's address |
+| Provider | Client ID and secret | Its address | The role becomes | What your app must read |
+| --- | --- | --- | --- | --- |
+| Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | `GOOGLE_ISSUER` | `groups` | `issuer: process.env.GOOGLE_ISSUER ?? 'https://accounts.google.com'` |
+| Microsoft | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | `MICROSOFT_ISSUER` | `roles` | `issuer: process.env.MICROSOFT_ISSUER`. With MSAL it is the `authority`, and its host goes in `knownAuthorities`. |
+| Okta | `OKTA_CLIENT_ID`, `OKTA_CLIENT_SECRET` | `OKTA_ISSUER` | `groups` | `issuer: process.env.OKTA_ISSUER`, which your app may read already |
+| Apple | `APPLE_CLIENT_ID`, `APPLE_CLIENT_SECRET` | `APPLE_ISSUER` | Not told | `issuer: process.env.APPLE_ISSUER ?? 'https://appleid.apple.com'` |
+| GitHub | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | `GITHUB_URL` | Not told | `enterprise: { baseUrl: process.env.GITHUB_URL }`. It answers as a GitHub Enterprise Server, with its API at `/api/v3`. |
+| Slack | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` | `SLACK_ISSUER` | Not told | `issuer: process.env.SLACK_ISSUER ?? 'https://slack.com'` |
 
-**Set up your app…** changes the names to the ones your app reads. Most apps don't read Google's address from a variable yet. That is one line, `process.env.GOOGLE_ISSUER ?? 'https://accounts.google.com'`, and the dialog can have an agent change it. Production gets none of the three and goes on with the real Google.
+The lines are as Auth.js has them; most libraries have the like. **Set up your app…** changes the names to the ones your app reads, and can have an agent change the line. Production gets none of these variables and goes on with the real providers.
 
-**Sign in with Google** in your app then opens a page, marked as a pretend one, to choose a test person on. The app gets their name, email address and role (as `groups`). It answers only the addresses of the workspace's own services, `localhost`, and sites you marked as **Our app**, such as a staging server.
+**Sign in with Google**, or with another, in your app then opens a page, marked as a pretend one, to choose a test person on. The app gets their name and email address, the same at every provider, and their role where the table says so: Apple, GitHub and Slack tell an app no role in real life either. The page answers only the addresses of the workspace's own services, `localhost`, and sites you marked as **Our app**, such as a staging server.
 
-**In the cloud browser** each test person has a window of their own, with their own logins, so agents can use your app as Maya and as Theo at the same time. Ask for it by name: "order as Theo, then check as Maya that it arrived". In a person's window the pretend Google only asks to continue as them. The Browser tab shows whose window a tab is in. The windows close with the cloud browser, after 5 minutes without use, and the next one signs in again.
+**Only signing in is there.** Mail, calendars, files, messages and repositories of these providers are not.
+
+- **Apple:** an app that signs its own client secret needs nothing changed there: any secret is good. Apple tells a person's name only the first time they sign in, and so does the pretend one. Apple posts its answer to your app from its own site, so in production the cookie your app keeps during the sign-in needs `SameSite=None`. At a workspace's address the answer is posted from your app's own address, so a missing one doesn't show here.
+- **Microsoft:** Auth.js also asks the real Microsoft for the person's photo. It gets none and goes on.
+
+**In the cloud browser** each test person has a window of their own, with their own logins, so agents can use your app as Maya and as Theo at the same time. Ask for it by name: "order as Theo, then check as Maya that it arrived". In a person's window the pretend providers only ask to continue as them. The Browser tab shows whose window a tab is in. The windows close with the cloud browser, after 5 minutes without use, and the next one signs in again.
 
 **In your own Chrome,** with the GitSpace extension (5.17 or later), click its icon and choose **You**, **Maya** or **Theo** under the workspace. Your app's tabs load again as that person, each keeps their own login, and a bar in the page says who you are and brings you back. The switch covers the workspace's services, sites marked as **Our app**, and `localhost` while a tab of the group shows it, in all of this Chrome's tabs. Every other site stays as it is, your real Google too. Closing the tab group or Chrome makes you yourself again. An app that keeps its login in the browser's IndexedDB, as Firebase does, keeps one login for everybody; use the cloud browser for it.
 
 **Mail.** A test person's address is the workspace's own with their name after a `+`, as in `order-page-1a2b.riverbend+maya@gssh.dev`, so invitations and sign-in links arrive in the workspace's mailbox, where agents read them for one person. Mail is taken only from senders in Contacts: add your app's sender under **Project settings › Contacts**.
 
-Switch **Pretend Google** off to let your app in workspaces use the Google it is set up with.
+Switch a provider off under **Sign-ins** to let your app in workspaces use the real one it is set up with.
 
 ## Command environment
 

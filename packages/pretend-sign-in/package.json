@@ -5,15 +5,20 @@
   "type": "module",
   "exports": {
     ".": "./src/build.ts",
-    "./worker": "./src/index.ts"
+    "./worker": "./src/index.ts",
+    "./addresses": "./src/addresses.ts"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p tsconfig.test.json",
     "test": "vitest run"
   },
   "dependencies": {
+    "@emulators/apple": "0.15.0",
     "@emulators/core": "0.15.0",
     "@emulators/google": "0.15.0",
+    "@emulators/microsoft": "0.15.0",
+    "@emulators/okta": "0.15.0",
+    "@gitspace/protocol": "workspace:*",
     "esbuild": "^0.28.1",
     "jose": "^6.2.2"
   },

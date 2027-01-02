@@ -1271,7 +1271,7 @@ export const answerSiteQuestionContract = gitspaceRpc.procedure()
 export const getOwnSitesContract = gitspaceRpc.procedure().input(wire.object({})).output(OwnSitesCodec).errors(siteErrors).query();
 export const changeOwnSitesContract = gitspaceRpc.procedure().input(OwnSitesChangeCodec).output(OwnSitesCodec).errors(siteErrors).mutation();
 
-/** A project's test people and its pretend sign-in; with `workspaceId`, each with their address there. */
+/** A project's test people and its pretend sign-ins; with `workspaceId`, each with their address there. */
 export const getTestPeopleContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string, workspaceId: wire.nullable(wire.string) })).output(TestPeopleCodec).errors(siteErrors).query();
 export const changeTestPeopleContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string, change: TestPeopleChangeCodec })).output(TestPeopleCodec).errors(siteErrors).mutation();
 

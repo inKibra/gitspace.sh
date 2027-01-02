@@ -57,7 +57,7 @@ import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
 import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname, machineService, NO_SUCH_SERVICE, serviceClosedTo, visibleService } from './service-access.js';
 import { serveIngress } from './service-ingress.js';
-import { groupPeople, servePretendGoogle } from './pretend-google.js';
+import { groupPeople, PRETEND_POST_PATH, servePretendPost, servePretendSignIn } from './pretend-sign-ins.js';
 import { serveServiceTokenRefresh } from './service-tokens.js';
 import { forwardSharedServiceRequest, handleServiceShareRedeem } from './service-shares.js';
 import { SERVICE_COOKIE, SERVICE_FRAME_COOKIE, SERVICE_FRAME_STATE_COOKIE, SERVICE_SHARE_COOKIE, SERVICE_SHARE_MAX_LINK_TTL_S, SERVICE_STATE_COOKIE } from '@gitspace/protocol/service-access';
@@ -1291,10 +1291,7 @@ export default {
       const { serveMcpAuthorization } = await import('./mcp-authorization.js');
       return serveMcpAuthorization(request, env, (page) => application.fetch(page, env));
     }
-    if (url.pathname.startsWith('/pretend-google/') && url.origin === new URL(env.ACCOUNT_URL).origin) {
-      const answered = await servePretendGoogle(request, env, url);
-      if (answered) return answered;
-    }
+    if (url.pathname.startsWith('/pretend/') && url.origin === new URL(env.ACCOUNT_URL).origin) return servePretendSignIn(request, env, url);
     // Standard OpenID Connect Discovery for GitSpace workload identity & per-workspace Space APIs.
     if (url.pathname === '/.well-known/openid-configuration' && (request.method === 'GET' || request.method === 'HEAD')) {
       return Response.json(buildOpenIdConfiguration(url.origin), { headers: { 'cache-control': 'public, max-age=300' } });
@@ -1544,6 +1541,8 @@ export default {
     if (isHostedServiceHostname(env, url.hostname)) {
       // An app exchanges a service refresh token on the service's own workspace URL, before routing or sign-in.
       if (url.pathname === SERVICE_TOKEN_REFRESH_PATH && hostedServiceUrlKind(url.hostname) === 'workspace') return serveServiceTokenRefresh(env, request);
+      // A test person's answer on its way to the app that asked for it as a form: the page that posts it, from here.
+      if (url.pathname.startsWith(PRETEND_POST_PATH) && request.method === 'GET') return servePretendPost(env, url);
       // A declared route of a workspace URL admits signed callers by credential alone: no origin check, cookie or sign-in.
       const resolved = hostedServiceUrlKind(url.hostname) === 'workspace' ? await env.HOSTED_ROUTES.getByName(url.hostname).resolve(request.method, url.pathname) : undefined;
       if (resolved?.ingress && resolved.ingress.tenant === env.ACCOUNT_ID) return serveIngress(env, request, resolved.ingress, resolved);

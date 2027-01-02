@@ -943,7 +943,7 @@ const SAID: Readonly<Record<string, string>> = {
   'projects.sites.decide': 'Decided a proposed site',
   'projects.sites.remove': 'Took a site off a project’s list',
   'projects.sites.answer': 'Answered an agent that needed a site in Chrome',
-  'projects.testPeople.change': 'Changed a project’s test people or its pretend sign-in',
+  'projects.testPeople.change': 'Changed a project’s test people or its pretend sign-ins',
   'settings.sites.change': 'Changed which sites agents open in their Chrome',
   'environment.revokeApproval': 'Revoked an environment approval',
   'environment.runChecks': 'Ran the environment’s checks',

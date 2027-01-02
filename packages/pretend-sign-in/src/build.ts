@@ -12,16 +12,30 @@ const FONTS: readonly Change[] = [
   { text: /dirname\d*\(fileURLToPath\d*\(import\.meta\.url\)\)/gu, put: '"/"', times: 1 },
   { text: /readFileSync\d*\(join\d*\(__dirname\d*, "fonts", "[^"]+"\)\)/gu, put: 'new Uint8Array()', times: 3 },
 ];
+/** It makes its key as it is imported, another in each isolate: a token would stop being good with the next one. `times`:
+ * how often the key is used. */
+const keyOf = (times: number): readonly Change[] => [
+  { text: 'var keyPairPromise = generateKeyPair("RS256");', put: '', times: 1 },
+  { text: 'await keyPairPromise', put: 'globalThis.pretendKey', times },
+];
+// A test person's role goes to the app as the groups of a real Google and Okta do, and as the app roles of Microsoft.
 const CHANGES: Readonly<Record<string, readonly Change[]>> = {
   core: FONTS,
-  google: [
-    ...FONTS,
-    // It makes its key as it is imported, another in each isolate: a token would stop being good with the next one.
-    { text: 'var keyPairPromise = generateKeyPair("RS256");', put: '', times: 1 },
-    { text: 'await keyPairPromise', put: 'globalThis.pretendKey', times: 2 },
-    // A test person's role goes to the app as the groups of a real provider do.
-    { text: 'locale: user.locale,', put: 'locale: user.locale, ...(user.groups ? { groups: user.groups } : {}),', times: 2 },
+  google: [...FONTS, ...keyOf(2), { text: 'locale: user.locale,', put: 'locale: user.locale, ...(user.groups ? { groups: user.groups } : {}),', times: 2 }],
+  microsoft: [
+    ...FONTS, ...keyOf(2),
+    // A person's `sub` is another than their `oid`.
+    { text: 'sub: user.oid,', put: 'sub: user.sub,', times: 2 },
+    { text: 'ver: "2.0",', put: 'ver: "2.0", ...(user.roles ? { roles: user.roles } : {}),', times: 1 },
   ],
+  // Not only for an app that asks for the scope `groups`: an Okta can be set up either way.
+  okta: [
+    ...FONTS, ...keyOf(3),
+    { text: 'scopes.includes("groups")', put: 'true', times: 1 },
+    { text: 'parseScope(access.scope).includes("groups")', put: 'true', times: 1 },
+  ],
+  // It forgets the challenge an app gives with its request; `emulated.ts` checks it.
+  apple: [...FONTS, ...keyOf(2), { text: 'responseMode: response_mode,', put: 'codeChallenge: bodyStr(body.code_challenge) || null, codeChallengeMethod: bodyStr(body.code_challenge_method) || null,', times: 1 }],
 };
 const changed: Plugin = {
   name: 'emulate-in-a-worker',
@@ -39,7 +53,7 @@ const changed: Plugin = {
   },
 };
 
-/** The pretend sign-in as one module, with `emulate`'s Google bundled in. Built at release time (and for tests), never
+/** The pretend sign-in as one module, with what it uses of `emulate` bundled in. Built at release time (and for tests), never
  * committed. */
 export async function buildPretendSignIn(): Promise<string> {
   const { outputFiles: [output] } = await build({

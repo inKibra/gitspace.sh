@@ -21,8 +21,9 @@ export const RuntimeBrowserWorkspaceChromeRequestSchema = z.discriminatedUnion('
 ]);
 export type RuntimeBrowserWorkspaceChromeRequest = z.infer<typeof RuntimeBrowserWorkspaceChromeRequestSchema>;
 /** The test people of a workspace group's project, each with their address and unread messages there; the hosts of its
- * app (the workspace's service URLs and the sites marked as the app), whose logins are a person's own; and the address of
- * its pretend Google, null while that is off. */
+ * app (the workspace's service URLs and the sites marked as the app), whose logins are a person's own; and what its
+ * pretend sign-ins are below, null while all are off. That field was the pretend Google's alone, and extensions in use
+ * read it by that name. */
 export type RuntimeBrowserGroupPeople = { people: { id: string; name: string; role: string; email: string; unread: number }[]; hosts: string[]; google: string | null };
 /** A workspace the popup lists: `approved` when its project approved this Chrome. */
 export const RuntimeBrowserWorkspaceChoiceSchema = z.strictObject({ projectId: id, project: z.string().max(160), workspaceId: id, name: z.string().max(160), approved: z.boolean() });

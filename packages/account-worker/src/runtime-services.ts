@@ -48,7 +48,7 @@ import { browserShareAccount } from './browser-share.js';
 import { notifyBrowsers } from './live-notices.js';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { servicesBlock } from './workspace-service-urls.js';
-import { testPeopleBlock } from './pretend-google.js';
+import { testPeopleBlock } from './pretend-sign-ins.js';
 import { createCloudCodemode } from './runtime-codemode.js';
 import type { RuntimeModelHelper, RuntimeWebSearchInput, RuntimeWebSearchResult } from './runtime-inference.js';
 import type { ProfileDecision } from '@gitspace/runtime-core/inference';

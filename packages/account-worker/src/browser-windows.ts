@@ -1,17 +1,17 @@
 // The windows of a workspace's cloud browser that belong to test people: each a browser context of its own, so that Maya's
-// login and Theo's stand side by side in one app. They last as long as the browser. The pretend Google knows whose
-// window it is in by a cookie there (`PRETEND_PERSON_COOKIE`).
+// login and Theo's stand side by side in one app. They last as long as the browser. The workspace's pretend sign-ins know
+// whose window they are in by a cookie there (`PRETEND_PERSON_COOKIE`).
 import { z } from 'zod';
 import type { BrowserChannel } from './browser-cdp.js';
 import type { CdpShimOptions } from './browser-shim.js';
-import { PRETEND_PERSON_COOKIE } from './pretend-google.js';
+import { PRETEND_PERSON_COOKIE } from './pretend-sign-ins.js';
 
 export class PeopleWindows {
   private readonly opened = new Map<string, Promise<string>>();
   /** Whose each context is. */
   private readonly people = new Map<string, string>();
-  /** `issuer`: the address of the workspace's pretend Google. */
-  constructor(private readonly upstream: BrowserChannel, private readonly issuer: string) {}
+  /** `signIns`: what the workspace's pretend sign-ins are below (`pretendRoot`). */
+  constructor(private readonly upstream: BrowserChannel, private readonly signIns: string) {}
 
   /** The browser context of `person`, made at its first use. */
   of(person: string): Promise<string> {
@@ -20,7 +20,7 @@ export class PeopleWindows {
     const made = (async () => {
       const { browserContextId } = z.object({ browserContextId: z.string() }).parse(await this.upstream.send('Target.createBrowserContext'));
       this.people.set(browserContextId, person);
-      await this.upstream.send('Storage.setCookies', { browserContextId, cookies: [{ name: PRETEND_PERSON_COOKIE, value: person, url: this.issuer, path: new URL(this.issuer).pathname, secure: true, httpOnly: true, sameSite: 'Lax' }] });
+      await this.upstream.send('Storage.setCookies', { browserContextId, cookies: [{ name: PRETEND_PERSON_COOKIE, value: person, url: this.signIns, path: new URL(this.signIns).pathname, secure: true, httpOnly: true, sameSite: 'Lax' }] });
       return browserContextId;
     })();
     this.opened.set(person, made);

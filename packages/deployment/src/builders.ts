@@ -111,7 +111,7 @@ export async function buildWorkerRelease(root: string, sha: string, outDir: stri
   await writeBrowserRunner(join(root, 'packages/account-worker/src/generated/browser-runner.js'));
   // The inference worker the workspace objects load for model requests (packages/inference-worker).
   await writeInferenceWorker(join(root, 'packages/account-worker/src/generated/inference-worker.js'));
-  // The pretend Google a workspace's object loads for its test people (packages/pretend-sign-in).
+  // The pretend sign-ins a workspace's object loads for its test people (packages/pretend-sign-in).
   await writePretendSignIn(join(root, 'packages/account-worker/src/generated/pretend-sign-in.js'));
   return buildWorkerEntrypoint(join(root, 'packages/account-worker/src/index.ts'), sha, outDir);
 }

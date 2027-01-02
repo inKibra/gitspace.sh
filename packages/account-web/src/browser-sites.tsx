@@ -104,7 +104,7 @@ function useSitesRead<T>(key: string | null, read: () => Promise<Answer<T>>, ope
 export function useProjectSites(projectId: string | null): SitesRead<ProjectSites> {
   return useSitesRead(projectId, () => rpcClient.projects.sites.get({ projectId: projectId ?? '' }));
 }
-/** A project's test people and its pretend sign-in. */
+/** A project's test people and its pretend sign-ins. */
 export function useTestPeople(projectId: string): SitesRead<TestPeople> {
   return useSitesRead(projectId, () => rpcClient.projects.testPeople.get({ projectId, workspaceId: null }), 'Read the test people');
 }

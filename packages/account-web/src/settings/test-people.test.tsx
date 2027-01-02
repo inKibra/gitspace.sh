@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { GOOGLE_NAMES, testPersonId, type TestPeople as People, type TestPeopleChange } from '@gitspace/protocol/test-people';
+import { SIGN_IN_PROVIDERS, testPersonId, type SignInProvider, type SignInProviderId, type TestPeople as People, type TestPeopleChange } from '@gitspace/protocol/test-people';
 import { OpenCreateWorkspaceContext } from '../GitSpaceShell.js';
 import { TestPeople } from './test-people.js';
 
@@ -26,10 +26,15 @@ async function type(label: string, value: string) {
 }
 const click = (name: string) => act(async () => button(name).click());
 async function render(change: Partial<People> = {}) {
-  held = { people: [], google: { on: true, names: GOOGLE_NAMES }, mayChange: true, leads: ['Mina'], ...change };
+  held = { people: [], providers: SIGN_IN_PROVIDERS.map(({ id, on, names }) => ({ id, on, names })), mayChange: true, leads: ['Mina'], ...change };
   await act(async () => root.render(<OpenCreateWorkspaceContext.Provider value={start}><TestPeople project={{ id: 'alpha', name: 'Alpha' }} line={line} /></OpenCreateWorkspaceContext.Provider>));
 }
 const maya = { id: 'maya', name: 'Maya', role: 'Admin', email: null };
+function provider(id: SignInProviderId): SignInProvider {
+  const found = held.providers.find((entry) => entry.id === id);
+  if (!found) throw new Error(`Missing ${id}`);
+  return found;
+}
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -42,7 +47,7 @@ beforeEach(() => {
   rpc.change.mockImplementation(async ({ change }: { change: TestPeopleChange }) => {
     held = change.kind === 'add' ? { ...held, people: [...held.people, { id: testPersonId(change.name), name: change.name, role: change.role, email: null }] }
       : change.kind === 'remove' ? { ...held, people: held.people.filter(({ id }) => id !== change.id) }
-      : { ...held, google: { on: change.on, names: change.names } };
+      : { ...held, providers: held.providers.map((entry) => entry.id === change.id ? { id: change.id, on: change.on, names: change.names } : entry) };
     return { status: 'ok', value: held };
   });
 });
@@ -76,16 +81,32 @@ it('brings a removed person back, and turns the pretend Google off', async () =>
   await act(async () => undo());
   expect(held.people).toEqual([maya]);
   await click('Pretend Google');
-  expect(held.google.on).toBe(false);
-  expect(container.textContent).toContain('Off. Your app in a workspace uses the Google it is set up with.');
+  expect(provider('google').on).toBe(false);
+  expect(container.textContent).not.toContain('GOOGLE_ISSUER');
+});
+
+it('turns another sign-in on, and has an agent read its address under the name the app knows', async () => {
+  await render({ people: [maya] });
+  expect(container.textContent).not.toContain('GITHUB_URL');
+  await click('Pretend GitHub');
+  const { names: given } = provider('github');
+  expect(rpc.change).toHaveBeenLastCalledWith({ projectId: 'alpha', change: { kind: 'provider', id: 'github', on: true, names: given } });
+  expect(container.textContent).toContain('GITHUB_URL');
+  await click('Set up your app for GitHub…');
+  await type('GitHub’s address', 'AUTH_GITHUB_URL');
+  expect(document.body.textContent).toContain('enterprise: { baseUrl: process.env.AUTH_GITHUB_URL }');
+  await click('Have an agent change it');
+  expect(rpc.change).toHaveBeenLastCalledWith({ projectId: 'alpha', change: { kind: 'provider', id: 'github', on: true, names: { ...given, issuer: 'AUTH_GITHUB_URL' } } });
+  expect(start).toHaveBeenCalledWith({ projectId: 'alpha', words: expect.objectContaining({ prompt: expect.stringContaining('AUTH_GITHUB_URL') }) });
+  expect(provider('google').names.issuer).toBe('GOOGLE_ISSUER');
 });
 
 it('saves the names an app reads, and gives an agent the one line to change', async () => {
   await render({ people: [maya] });
-  await click('Set up your app…');
+  await click('Set up your app for Google…');
   await type('Google’s address', 'AUTH_GOOGLE_ISSUER');
   await click('Have an agent change it');
-  expect(held.google.names).toEqual({ ...GOOGLE_NAMES, issuer: 'AUTH_GOOGLE_ISSUER' });
+  expect(provider('google').names).toEqual({ id: 'GOOGLE_CLIENT_ID', secret: 'GOOGLE_CLIENT_SECRET', issuer: 'AUTH_GOOGLE_ISSUER' });
   expect(start).toHaveBeenCalledWith({ projectId: 'alpha', words: expect.objectContaining({ prompt: expect.stringContaining('AUTH_GOOGLE_ISSUER') }) });
   expect(document.body.querySelector('[data-flow]')).toBeNull();
 });
@@ -93,7 +114,7 @@ it('saves the names an app reads, and gives an agent the one line to change', as
 it('keeps the dialog open with the reason when a name is refused', async () => {
   await render({ people: [maya] });
   rpc.change.mockResolvedValueOnce({ status: 'error', error: new Error('PATH can’t be the name of a variable') });
-  await click('Set up your app…');
+  await click('Set up your app for Google…');
   await type('Client ID', 'PATH');
   await click('Have an agent change it');
   expect(line.failed).toHaveBeenCalledWith(expect.stringContaining('PATH can’t be the name of a variable'));
@@ -106,5 +127,5 @@ it('shows a Member the people and gives them nothing to change', async () => {
   expect(container.textContent).toContain('Maya');
   expect(names()).not.toContain('Add a person');
   expect(names()).not.toContain('Remove Maya');
-  expect(names()).not.toContain('Set up your app…');
+  expect(names()).not.toContain('Set up your app for Google…');
 });

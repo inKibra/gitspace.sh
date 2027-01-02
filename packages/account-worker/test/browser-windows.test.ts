@@ -9,7 +9,7 @@ import { CloudServiceCookies, browserPages } from '../src/browser-session.js';
 import { CdpBrowserShim, type CdpEvent } from '../src/browser-shim.js';
 import { PeopleWindows } from '../src/browser-windows.js';
 
-const ISSUER = 'https://test.gitspace.sh/pretend-google/workspace';
+const SIGN_INS = 'https://test.gitspace.sh/pretend/workspace';
 const Cookies = z.object({ browserContextId: z.string().optional(), cookies: z.array(z.object({ name: z.string(), value: z.string(), url: z.string() })) });
 
 /** A browser whose own context is `own`, with a page in it, and the cookies set in each context. */
@@ -39,7 +39,7 @@ function fakeBrowser() {
 const attached = (events: CdpEvent[]) => events.flatMap(({ method, params }) => method === 'Target.attachedToTarget' ? [z.object({ targetId: z.string() }).parse(params?.targetInfo).targetId] : []);
 
 test('a script sees and opens pages in its person\'s window, one without a person none of theirs', async () => {
-  const browser = fakeBrowser(), windows = new PeopleWindows(browser.channel, ISSUER);
+  const browser = fakeBrowser(), windows = new PeopleWindows(browser.channel, SIGN_INS);
   const shim = await CdpBrowserShim.open(browser.channel);
   const script = async (person?: string) => {
     const events: CdpEvent[] = [], client = shim.client((event) => events.push(event), { window: await windows.view(person) });
@@ -55,12 +55,12 @@ test('a script sees and opens pages in its person\'s window, one without a perso
   // Another script for Maya goes on in her window, and the Browser tab shows them all, with whose each is.
   expect(attached((await script('maya')).events)).toEqual(['page-1']);
   expect((await browserPages(shim)).map(({ targetId, context }) => [targetId, windows.personIn(context)])).toEqual([['first', undefined], ['page-1', 'maya'], ['page-2', 'theo'], ['page-3', undefined]]);
-  // The pretend Google knows each window by its cookie.
-  expect(browser.cookies.map(({ browserContextId, cookies: [cookie] }) => [browserContextId, cookie?.value, cookie?.url])).toEqual([['context-1', 'maya', ISSUER], ['context-2', 'theo', ISSUER]]);
+  // The pretend sign-ins know each window by its cookie.
+  expect(browser.cookies.map(({ browserContextId, cookies: [cookie] }) => [browserContextId, cookie?.value, cookie?.url])).toEqual([['context-1', 'maya', SIGN_INS], ['context-2', 'theo', SIGN_INS]]);
 });
 
 test('a page a script made in a context of its own is its to see, whatever window it works in', async () => {
-  const browser = fakeBrowser(), windows = new PeopleWindows(browser.channel, ISSUER), shim = await CdpBrowserShim.open(browser.channel);
+  const browser = fakeBrowser(), windows = new PeopleWindows(browser.channel, SIGN_INS), shim = await CdpBrowserShim.open(browser.channel);
   const events: CdpEvent[] = [], client = shim.client((event) => events.push(event), { window: await windows.view('maya') });
   await client.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
   const { browserContextId } = z.object({ browserContextId: z.string() }).parse(await client.send('Target.createBrowserContext'));
@@ -72,7 +72,7 @@ test('a page a script made in a context of its own is its to see, whatever windo
 test('each window gets its own session for a workspace\'s service', async () => {
   const hostname = `shop--workspace--${env.TENANT_ID}-srv.gssh.dev`;
   await env.HOSTED_ROUTES.getByName(hostname).lease(env.ACCOUNT_ID, 'project', { hostname, workspaceId: 'workspace', serviceName: 'shop', source: 'declared', machineId: 'desktop', ingress: 'http://127.0.0.1:3000', portName: 'http', port: 3000, generation: 1, leaseExpiresAt: new Date(Date.now() + 600_000).toISOString(), health: 'healthy', updatedAt: new Date().toISOString() }, 'desktop');
-  const browser = fakeBrowser(), windows = new PeopleWindows(browser.channel, ISSUER);
+  const browser = fakeBrowser(), windows = new PeopleWindows(browser.channel, SIGN_INS);
   const cookies = new CloudServiceCookies(env, browser.channel, { projectId: 'project', workspaceId: 'workspace' }, async () => []);
   const shim = await CdpBrowserShim.open(browser.channel, { navigating: (url, context) => cookies.navigating(url, windows.personIn(context) === undefined ? undefined : context) });
   const url = `https://${hostname}/`, maya = shim.client(() => {}, { window: await windows.view('maya') });

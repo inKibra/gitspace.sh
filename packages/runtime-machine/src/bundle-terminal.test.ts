@@ -133,9 +133,9 @@ test('bash runs with the workspace command environment: the machine variables it
 
 test('commands get the variables the account gives the workspace, and the project\'s own terminal goes over them', async () => {
   const root = await checkout(null);
-  variables = { GOOGLE_CLIENT_ID: 'workspace.pretend', GOOGLE_ISSUER: 'https://crumb.example/pretend-google/workspace' };
+  variables = { GOOGLE_CLIENT_ID: 'workspace.pretend', GOOGLE_ISSUER: 'https://crumb.example/pretend/workspace/google' };
   try {
-    expect(await bash(root, 'echo "$GOOGLE_CLIENT_ID $GOOGLE_ISSUER"')).toBe('Exit code: 0\nworkspace.pretend https://crumb.example/pretend-google/workspace\n');
+    expect(await bash(root, 'echo "$GOOGLE_CLIENT_ID $GOOGLE_ISSUER"')).toBe('Exit code: 0\nworkspace.pretend https://crumb.example/pretend/workspace/google\n');
     revision = { n: 5, terminal: { env: { GOOGLE_ISSUER: 'https://accounts.google.com' } } };
     expect(await bash(root, 'echo "$GOOGLE_CLIENT_ID $GOOGLE_ISSUER"')).toBe('Exit code: 0\nworkspace.pretend https://accounts.google.com\n');
   } finally { variables = {}; }
